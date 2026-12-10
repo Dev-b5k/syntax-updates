@@ -1,4 +1,4 @@
-﻿# SYNTAX - PC Optimization Tool  v4.3
+﻿# SYNTAX - PC Optimization Tool  v4.4
 # ------------------------------------
 # A safe, transparent Windows optimizer. Every action is logged to
 # %LOCALAPPDATA%\SYNTAX\syntax.log. Auto Tune backs up every setting it
@@ -31,7 +31,7 @@ $LicensePublicKey = 'RUNTMSAAAACCQqoP3/Q2laSuGgi2xURJlO7Ra/NA0V+pQIIkrG0BvvJ3abv
 # Optional: your Discord invite (e.g. https://discord.gg/abc123). Leave '' to hide the Discord button.
 $DiscordInvite = ''
 # Version of this copy. Auto-update installs anything newer that you publish with KeyGen.
-$AppVersion = '4.4'
+$AppVersion = '4.5'
 # Auto-update: the web folder holding version.txt, SYNTAX.ps1 and SYNTAX.ps1.sig, e.g.
 # https://raw.githubusercontent.com/yourname/syntax-updates/main/   ('' = auto-update off)
 $UpdateBaseUrl = 'https://raw.githubusercontent.com/Dev-b5k/syntax-updates/main/'
@@ -157,6 +157,7 @@ public class SxArt : Control
     public float[] Data = new float[0];
     public Color Accent = Color.FromArgb(255, 122, 26);
     public bool Glowing = true;
+    public int RankTier = -1;
     public static Image Logo = null;
 
     public SxArt()
@@ -167,6 +168,152 @@ public class SxArt : Control
     }
 
     static Color A(int a, Color c) { return Color.FromArgb(Math.Max(0, Math.Min(255, a)), c.R, c.G, c.B); }
+
+    static Color Mix(Color a, Color b, float t)
+    {
+        return Color.FromArgb(a.A + (int)((b.A - a.A) * t), a.R + (int)((b.R - a.R) * t), a.G + (int)((b.G - a.G) * t), a.B + (int)((b.B - a.B) * t));
+    }
+
+    static Color Gray(Color c)
+    {
+        int v = 46 + (int)(c.R * 0.3 + c.G * 0.59 + c.B * 0.11) / 4;
+        return Color.FromArgb(c.A, v, v, v);
+    }
+
+    static readonly Color[] RankHi = {
+        Color.FromArgb(240, 176, 116), Color.FromArgb(242, 246, 252), Color.FromArgb(255, 230, 130), Color.FromArgb(185, 250, 245),
+        Color.FromArgb(135, 250, 175), Color.FromArgb(185, 218, 255), Color.FromArgb(255, 150, 125) };
+    static readonly Color[] RankLo = {
+        Color.FromArgb(118, 60, 26), Color.FromArgb(112, 120, 136), Color.FromArgb(176, 116, 8), Color.FromArgb(36, 132, 144),
+        Color.FromArgb(8, 116, 58), Color.FromArgb(38, 66, 196), Color.FromArgb(150, 18, 58) };
+
+    static GraphicsPath Shield(float cx, float cy, float r)
+    {
+        GraphicsPath p = new GraphicsPath();
+        float w = r * 0.8f, top = cy - r * 0.86f, side = cy + r * 0.12f;
+        p.AddLine(cx - w, top + r * 0.06f, cx - r * 0.22f, top);
+        p.AddLine(cx - r * 0.22f, top, cx, top - r * 0.12f);
+        p.AddLine(cx, top - r * 0.12f, cx + r * 0.22f, top);
+        p.AddLine(cx + r * 0.22f, top, cx + w, top + r * 0.06f);
+        p.AddLine(cx + w, top + r * 0.06f, cx + w, side);
+        p.AddBezier(cx + w, side, cx + w, cy + r * 0.55f, cx + r * 0.35f, cy + r * 0.82f, cx, cy + r);
+        p.AddBezier(cx, cy + r, cx - r * 0.35f, cy + r * 0.82f, cx - w, cy + r * 0.55f, cx - w, side);
+        p.CloseFigure();
+        return p;
+    }
+
+    public static void DrawRank(Graphics g, float cx, float cy, float r, int tier, bool active, float maxGlow)
+    {
+        tier = Math.Max(0, Math.Min(6, tier));
+        Color hi = RankHi[tier], lo = RankLo[tier];
+        Color gold1 = Color.FromArgb(255, 238, 150), gold2 = Color.FromArgb(196, 136, 18);
+        if (!active) { hi = Gray(hi); lo = Gray(lo); gold1 = Gray(gold1); gold2 = Gray(gold2); }
+        Color dark = Color.FromArgb(20, 17, 16);
+        g.SmoothingMode = SmoothingMode.AntiAlias;
+        if (active) Glow(g, cx, cy, Math.Min(r * 1.65f, maxGlow), A(tier >= 5 ? 110 : 75, hi));
+
+        if (tier >= 3)
+        {
+            for (int side = -1; side <= 1; side += 2)
+            {
+                for (int f = 0; f < 3; f++)
+                {
+                    float fy = cy - r * 0.48f + f * r * 0.27f;
+                    float len = r * (0.6f - f * 0.13f);
+                    float x0 = cx + side * r * 0.6f;
+                    PointF[] pts = {
+                        new PointF(x0, fy),
+                        new PointF(x0 + side * len, fy - r * 0.18f + f * r * 0.05f),
+                        new PointF(x0 + side * len * 0.82f, fy + r * 0.1f),
+                        new PointF(x0, fy + r * 0.2f) };
+                    using (LinearGradientBrush b = new LinearGradientBrush(new PointF(x0, fy - r * 0.2f), new PointF(x0 + side * (len + 1), fy + r * 0.2f), hi, lo))
+                        g.FillPolygon(b, pts);
+                    using (Pen p = new Pen(A(140, dark), 1f)) g.DrawPolygon(p, pts);
+                }
+            }
+        }
+
+        if (tier == 6)
+        {
+            float cyc = cy - r * 1.0f, cw = r * 0.52f;
+            PointF[] crown = {
+                new PointF(cx - cw, cyc + r * 0.2f), new PointF(cx - cw, cyc - r * 0.06f), new PointF(cx - cw * 0.5f, cyc + r * 0.07f),
+                new PointF(cx, cyc - r * 0.22f), new PointF(cx + cw * 0.5f, cyc + r * 0.07f), new PointF(cx + cw, cyc - r * 0.06f),
+                new PointF(cx + cw, cyc + r * 0.2f) };
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(cx - cw, cyc - r * 0.24f, cw * 2, r * 0.46f), gold1, gold2, LinearGradientMode.Vertical))
+                g.FillPolygon(b, crown);
+            using (Pen p = new Pen(A(160, dark), 1f)) g.DrawPolygon(p, crown);
+        }
+
+        RectangleF box = new RectangleF(cx - r, cy - r - 1, r * 2, r * 2 + 2);
+        using (GraphicsPath sh = Shield(cx, cy, r))
+        {
+            using (LinearGradientBrush b = new LinearGradientBrush(box, hi, lo, LinearGradientMode.Vertical)) g.FillPath(b, sh);
+            using (Pen p = new Pen(A(220, Mix(lo, Color.Black, 0.45f)), Math.Max(1f, r * 0.04f))) g.DrawPath(p, sh);
+        }
+        using (GraphicsPath inner = Shield(cx, cy + r * 0.02f, r * 0.76f))
+        {
+            using (LinearGradientBrush b = new LinearGradientBrush(box, Mix(dark, lo, 0.4f), dark, LinearGradientMode.Vertical)) g.FillPath(b, inner);
+            using (Pen p = new Pen(A(170, hi), Math.Max(1f, r * 0.025f))) g.DrawPath(p, inner);
+        }
+
+        float ec = cy - r * 0.02f;
+        if (tier <= 3)
+        {
+            int n = tier + 1;
+            float step = r * 0.2f, top = ec - (n - 1) * step / 2f - r * 0.07f;
+            using (Pen p = new Pen(hi, Math.Max(1.5f, r * 0.1f)))
+            {
+                p.LineJoin = LineJoin.Round; p.StartCap = LineCap.Round; p.EndCap = LineCap.Round;
+                for (int i = 0; i < n; i++)
+                {
+                    float y = top + i * step;
+                    g.DrawLines(p, new PointF[] { new PointF(cx - r * 0.3f, y), new PointF(cx, y + r * 0.15f), new PointF(cx + r * 0.3f, y) });
+                }
+            }
+        }
+        else if (tier == 4)
+        {
+            float w2 = r * 0.3f, h2 = r * 0.4f, k = r * 0.12f;
+            PointF[] oct = {
+                new PointF(cx - w2 + k, ec - h2), new PointF(cx + w2 - k, ec - h2), new PointF(cx + w2, ec - h2 + k), new PointF(cx + w2, ec + h2 - k),
+                new PointF(cx + w2 - k, ec + h2), new PointF(cx - w2 + k, ec + h2), new PointF(cx - w2, ec + h2 - k), new PointF(cx - w2, ec - h2 + k) };
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(cx - w2, ec - h2 - 1, w2 * 2, h2 * 2 + 2), hi, lo, LinearGradientMode.ForwardDiagonal)) g.FillPolygon(b, oct);
+            RectangleF tbl = new RectangleF(cx - w2 * 0.45f, ec - h2 * 0.55f, w2 * 0.9f, h2 * 1.1f);
+            using (SolidBrush b = new SolidBrush(A(70, Color.White))) g.FillRectangle(b, tbl);
+            using (Pen p = new Pen(A(120, Color.White), 1f))
+            {
+                g.DrawLine(p, oct[0], new PointF(tbl.Left, tbl.Top)); g.DrawLine(p, oct[1], new PointF(tbl.Right, tbl.Top));
+                g.DrawLine(p, oct[4], new PointF(tbl.Right, tbl.Bottom)); g.DrawLine(p, oct[5], new PointF(tbl.Left, tbl.Bottom));
+                g.DrawPolygon(p, oct);
+            }
+        }
+        else if (tier == 5)
+        {
+            float w2 = r * 0.4f, t = ec - r * 0.3f, mid = ec - r * 0.08f, bot = ec + r * 0.42f;
+            PointF[] gem = { new PointF(cx - w2 * 0.55f, t), new PointF(cx + w2 * 0.55f, t), new PointF(cx + w2, mid), new PointF(cx, bot), new PointF(cx - w2, mid) };
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(cx - w2, t - 1, w2 * 2, bot - t + 2), Mix(hi, Color.White, 0.5f), lo, LinearGradientMode.Vertical)) g.FillPolygon(b, gem);
+            using (Pen p = new Pen(A(150, Color.White), 1f))
+            {
+                g.DrawLine(p, cx - w2, mid, cx + w2, mid);
+                g.DrawLine(p, cx - w2 * 0.2f, t, cx - w2 * 0.45f, mid); g.DrawLine(p, cx + w2 * 0.2f, t, cx + w2 * 0.45f, mid);
+                g.DrawLine(p, cx - w2 * 0.45f, mid, cx, bot); g.DrawLine(p, cx + w2 * 0.45f, mid, cx, bot);
+                g.DrawPolygon(p, gem);
+            }
+        }
+        else
+        {
+            PointF[] star = new PointF[10];
+            for (int i = 0; i < 10; i++)
+            {
+                double a = Math.PI / 180.0 * (i * 36 - 90);
+                float rr = (i % 2 == 0) ? r * 0.38f : r * 0.16f;
+                star[i] = new PointF(cx + (float)(Math.Cos(a) * rr), ec + (float)(Math.Sin(a) * rr));
+            }
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(cx - r * 0.4f, ec - r * 0.4f, r * 0.8f, r * 0.8f), gold1, gold2, LinearGradientMode.Vertical)) g.FillPolygon(b, star);
+            using (Pen p = new Pen(A(150, dark), 1f)) g.DrawPolygon(p, star);
+        }
+    }
 
     static void Glow(Graphics g, float cx, float cy, float r, Color c)
     {
@@ -265,7 +412,7 @@ public class SxArt : Control
             g.FillRectangle(b, cx - bw / 2, 0, bw, bh);
         using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(cx - bw / 2, h - bh - 1, bw, bh + 2), A(235, Accent), A(30, Accent), LinearGradientMode.Vertical))
             g.FillRectangle(b, cx - bw / 2, h - bh, bw, bh);
-        using (SolidBrush b = new SolidBrush(Color.FromArgb(210, 255, 214, 170)))
+        using (SolidBrush b = new SolidBrush(A(210, Mix(Accent, Color.White, 0.6f))))
         {
             g.FillRectangle(b, cx - 2, 0, 4, bh);
             g.FillRectangle(b, cx - 2, h - bh, 4, bh);
@@ -282,7 +429,8 @@ public class SxArt : Control
                              new float[] { cx - cw / 2 + 16, cy + ch / 2 - 16 }, new float[] { cx + cw / 2 - 16, cy + ch / 2 - 16 } };
         foreach (float[] s in screws)
             using (SolidBrush b = new SolidBrush(Color.FromArgb(52, 44, 40))) g.FillEllipse(b, s[0] - 4, s[1] - 4, 8, 8);
-        Emblem(g, cx, cy, Math.Min(cw, ch) * 0.26f);
+        if (RankTier >= 0) DrawRank(g, cx, cy + ch * 0.04f, Math.Min(cw / 2.7f, ch / 2.75f), RankTier, true, 400f);
+        else Emblem(g, cx, cy, Math.Min(cw, ch) * 0.26f);
     }
 
     void Switches(Graphics g)
@@ -329,7 +477,7 @@ public class SxArt : Control
             float bx = px + 16 + i * (bw + gap);
             bool lit = i < Value;
             Color l1 = lit ? Accent : Color.FromArgb(62, 54, 50);
-            Color l2 = lit ? Color.FromArgb(255, 205, 130) : Color.FromArgb(62, 54, 50);
+            Color l2 = lit ? Mix(Accent, Color.White, 0.5f) : Color.FromArgb(62, 54, 50);
             if (lit) Glow(g, bx + 8, by + 2, 10, A(120, Accent));
             using (SolidBrush b = new SolidBrush(l1)) g.FillRectangle(b, bx + 3, by, 9, 3);
             using (SolidBrush b = new SolidBrush(l2)) g.FillRectangle(b, bx + bw - 12, by, 9, 3);
@@ -370,8 +518,8 @@ public class SxArt : Control
                 p.AddBezier(r0, -r0 * 0.5f, r0 + (r1 - r0) * 0.35f, -r1 * 0.48f, r1 * 0.82f, -r1 * 0.34f, r1, -r1 * 0.04f);
                 p.AddBezier(r1, -r1 * 0.04f, r1 * 0.72f, r1 * 0.06f, r0 + (r1 - r0) * 0.3f, r0 * 0.25f, r0, r0 * 0.4f);
                 p.CloseFigure();
-                Color c1 = Active ? Color.FromArgb(255, 170, 80) : Color.FromArgb(82, 72, 66);
-                Color c2 = Active ? Color.FromArgb(170, 60, 6) : Color.FromArgb(38, 33, 30);
+                Color c1 = Active ? Mix(Accent, Color.White, 0.3f) : Color.FromArgb(82, 72, 66);
+                Color c2 = Active ? Mix(Accent, Color.Black, 0.4f) : Color.FromArgb(38, 33, 30);
                 using (LinearGradientBrush b = new LinearGradientBrush(new PointF(r0, 0), new PointF(r1 + 1, 0), c1, c2)) g.FillPath(b, p);
             }
             g.RotateTransform(360f / 7);
@@ -426,7 +574,7 @@ public class SxArt : Control
             float bx = sx + sw * 0.26f + i * sw * 0.18f;
             Glow(g, bx + 16, (top + bot) / 2, 28, A(75, Accent));
             PointF[] poly = { new PointF(bx, top), new PointF(bx + 9, top), new PointF(bx + 32, bot), new PointF(bx + 23, bot) };
-            using (LinearGradientBrush b = new LinearGradientBrush(new PointF(bx, top), new PointF(bx + 32, bot + 1), Color.FromArgb(255, 196, 120), Accent)) g.FillPolygon(b, poly);
+            using (LinearGradientBrush b = new LinearGradientBrush(new PointF(bx, top), new PointF(bx + 32, bot + 1), Mix(Accent, Color.White, 0.45f), Accent)) g.FillPolygon(b, poly);
         }
         float cy0 = sy + sh - 11, notch = sx + sw * 0.62f;
         using (SolidBrush b = new SolidBrush(Color.FromArgb(206, 162, 72)))
@@ -507,7 +655,7 @@ public class SxArt : Control
         using (GraphicsPath p = new GraphicsPath())
         {
             p.AddEllipse(cx - R, cy - R, 2 * R, 2 * R);
-            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(cx - R, cy - R - 1, 2 * R, 2 * R + 2), Color.FromArgb(50, 30, 16), Color.FromArgb(16, 12, 10), LinearGradientMode.Vertical))
+            using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(cx - R, cy - R - 1, 2 * R, 2 * R + 2), Mix(Color.FromArgb(18, 14, 12), Accent, 0.18f), Color.FromArgb(16, 12, 10), LinearGradientMode.Vertical))
                 g.FillPath(b, p);
             using (Pen pen = new Pen(A(160, Accent), 1.5f)) g.DrawPath(pen, p);
         }
@@ -538,6 +686,12 @@ public class SxArt : Control
             case "ram":      Ram(g); break;
             case "drive":    Drive(g); break;
             case "chip":     Chip(g); break;
+            case "rank":
+                {
+                    float rr = Math.Min(Width / 2.7f, Height / 2.6f);
+                    DrawRank(g, Width / 2f, Height / 2f + (Value == 6 ? rr * 0.14f : 0f), rr, Value, Active, Math.Min(Width, Height) / 2f);
+                    break;
+                }
             default:         GlyphArt(g); break;
         }
     }
@@ -635,6 +789,11 @@ public class SxForm : Form
 
     public void Drag() { ReleaseCapture(); SendMessage(Handle, 0xA1, 2, 0); }
 
+    public static Color BaseColor = Color.FromArgb(13, 10, 9);
+    public static Color GlowColor = Color.FromArgb(255, 110, 20);
+    public static Color EdgeColor = Color.FromArgb(58, 42, 33);
+    public static bool GlowOn = true;
+
     static void Glow(Graphics g, RectangleF r, Color c)
     {
         using (GraphicsPath path = new GraphicsPath())
@@ -653,10 +812,13 @@ public class SxForm : Form
     {
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
-        using (SolidBrush b = new SolidBrush(Color.FromArgb(13, 10, 9))) g.FillRectangle(b, ClientRectangle);
-        Glow(g, new RectangleF(Width * 0.10f, -Height * 0.55f, Width * 0.75f, Height * 1.0f), Color.FromArgb(30, 255, 110, 20));
-        Glow(g, new RectangleF(Width * 0.55f, Height * 0.45f, Width * 0.70f, Height * 0.95f), Color.FromArgb(36, 255, 100, 20));
-        using (Pen p = new Pen(Color.FromArgb(58, 42, 33))) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
+        using (SolidBrush b = new SolidBrush(BaseColor)) g.FillRectangle(b, ClientRectangle);
+        if (GlowOn)
+        {
+            Glow(g, new RectangleF(Width * 0.10f, -Height * 0.55f, Width * 0.75f, Height * 1.0f), Color.FromArgb(30, GlowColor));
+            Glow(g, new RectangleF(Width * 0.55f, Height * 0.45f, Width * 0.70f, Height * 0.95f), Color.FromArgb(36, GlowColor));
+        }
+        using (Pen p = new Pen(EdgeColor)) g.DrawRectangle(p, 0, 0, Width - 1, Height - 1);
     }
 }
 "@
@@ -690,32 +852,93 @@ try {
 function RGB([int]$r, [int]$g, [int]$b, [int]$a = 255) { [Drawing.Color]::FromArgb($a, $r, $g, $b) }
 function G([int]$code) { [string][char]$code }
 
-$Clr = @{
-    Orange      = RGB 255 122 26
-    Orange2     = RGB 232 88 12
-    OrangeHi    = RGB 255 150 60
-    OrangeSoft  = RGB 255 122 26 38
-    OnOrange    = RGB 28 12 4
-    OrangeLine  = RGB 255 122 26 170
-    Text        = RGB 238 232 226
-    Muted       = RGB 150 138 128
-    CardTop     = RGB 25 19 16
-    CardBottom  = RGB 16 12 11
-    HotTop      = RGB 50 28 14
-    CardBorder  = RGB 50 39 33
-    IconFill    = RGB 42 25 14
-    IconBorder  = RGB 255 122 26 140
-    BtnFill     = RGB 34 27 23
-    BtnBorder   = RGB 58 46 40
-    BtnHover    = RGB 48 37 30
-    Sidebar     = RGB 15 11 10 235
-    Line        = RGB 40 32 28
-    NavHover    = RGB 255 122 26 26
-    NavSel      = RGB 40 25 15
-    RowFill     = RGB 20 15 13 220
-    RowBorder   = RGB 44 35 30
-    CloseHover  = RGB 196 43 28
+# ---------------------------------------------------------------- theme (accent + background), saved in state.json
+function Hex([string]$h) { [Drawing.Color]::FromArgb([Convert]::ToInt32($h.Substring(0, 2), 16), [Convert]::ToInt32($h.Substring(2, 2), 16), [Convert]::ToInt32($h.Substring(4, 2), 16)) }
+function Mix-Color($a, $b, [double]$t) { [Drawing.Color]::FromArgb([int]($a.R + ($b.R - $a.R) * $t), [int]($a.G + ($b.G - $a.G) * $t), [int]($a.B + ($b.B - $a.B) * $t)) }
+function With-Alpha($c, [int]$alpha) { [Drawing.Color]::FromArgb($alpha, $c.R, $c.G, $c.B) }
+
+$Accents = [ordered]@{ Ember = 'FF7A1A'; Crimson = 'FF3B4E'; Rose = 'FF4FA3'; Violet = '9B6BFF'; Azure = '3D8BFF'; Cyan = '22D3EE'; Mint = '2EE59D'; Gold = 'FFC53D'; Ice = 'DDE7F0' }
+$Palettes = @{
+    Ember    = @{ Base = (RGB 13 10 9);  CardTop = (RGB 25 19 16); CardBottom = (RGB 16 12 11); CardBorder = (RGB 50 39 33); BtnFill = (RGB 34 27 23); BtnBorder = (RGB 58 46 40)
+                  BtnHover = (RGB 48 37 30); Sidebar = (RGB 15 11 10 235); Line = (RGB 40 32 28); RowFill = (RGB 20 15 13 220); RowBorder = (RGB 44 35 30)
+                  Text = (RGB 238 232 226); Muted = (RGB 150 138 128); Panel = (RGB 22 17 14); Deep = (RGB 14 11 10); DeepBorder = (RGB 46 37 32); Track = (RGB 40 31 26); Edge = (RGB 58 42 33) }
+    Midnight = @{ Base = (RGB 9 10 15);  CardTop = (RGB 19 21 30); CardBottom = (RGB 12 13 19); CardBorder = (RGB 36 40 56); BtnFill = (RGB 26 29 40); BtnBorder = (RGB 48 52 70)
+                  BtnHover = (RGB 36 40 55); Sidebar = (RGB 11 12 18 235); Line = (RGB 32 35 48); RowFill = (RGB 16 18 26 220); RowBorder = (RGB 36 40 54)
+                  Text = (RGB 232 234 242); Muted = (RGB 140 146 165); Panel = (RGB 16 18 26); Deep = (RGB 10 11 16); DeepBorder = (RGB 40 44 60); Track = (RGB 34 37 50); Edge = (RGB 40 44 60) }
+    Graphite = @{ Base = (RGB 14 14 15); CardTop = (RGB 26 26 28); CardBottom = (RGB 17 17 18); CardBorder = (RGB 46 46 50); BtnFill = (RGB 34 34 37); BtnBorder = (RGB 58 58 62)
+                  BtnHover = (RGB 46 46 50); Sidebar = (RGB 16 16 17 235); Line = (RGB 40 40 44); RowFill = (RGB 21 21 23 220); RowBorder = (RGB 44 44 48)
+                  Text = (RGB 236 236 238); Muted = (RGB 148 148 152); Panel = (RGB 20 20 22); Deep = (RGB 13 13 14); DeepBorder = (RGB 48 48 52); Track = (RGB 40 40 44); Edge = (RGB 52 52 56) }
 }
+$BgDesc = @{ Ember = 'Warm charcoal'; Midnight = 'Deep blue-black'; Graphite = 'Neutral grey' }
+
+$ThemePref = @{ Accent = 'FF7A1A'; Bg = 'Ember'; Glow = $true }
+try {
+    $tsf = Join-Path $env:LOCALAPPDATA 'SYNTAX\state.json'
+    if (Test-Path -LiteralPath $tsf) {
+        $tj = (Get-Content -LiteralPath $tsf -Raw | ConvertFrom-Json).Theme
+        if ($tj) {
+            if ($tj.Accent -match '^[0-9A-Fa-f]{6}$') { $ThemePref.Accent = [string]$tj.Accent }
+            if ($tj.Bg -and $Palettes.ContainsKey([string]$tj.Bg)) { $ThemePref.Bg = [string]$tj.Bg }
+            if ($null -ne $tj.Glow) { $ThemePref.Glow = [bool]$tj.Glow }
+        }
+    }
+} catch {}
+
+$pal = $Palettes[$ThemePref.Bg]
+$acc = Hex $ThemePref.Accent
+$accLum = 0.2126 * $acc.R + 0.7152 * $acc.G + 0.0722 * $acc.B
+$Clr = @{
+    Orange      = $acc
+    Orange2     = Mix-Color $acc (RGB 0 0 0) 0.18
+    OrangeHi    = Mix-Color $acc (RGB 255 255 255) 0.22
+    OrangeSoft  = With-Alpha $acc 38
+    OnOrange    = $(if ($accLum -gt 110) { RGB 22 14 10 } else { RGB 255 255 255 })
+    OrangeLine  = With-Alpha $acc 170
+    Text        = $pal.Text
+    Muted       = $pal.Muted
+    CardTop     = $pal.CardTop
+    CardBottom  = $pal.CardBottom
+    HotTop      = Mix-Color $pal.CardTop $acc 0.16
+    CardBorder  = $pal.CardBorder
+    IconFill    = Mix-Color $pal.Base $acc 0.15
+    IconBorder  = With-Alpha $acc 140
+    BtnFill     = $pal.BtnFill
+    BtnBorder   = $pal.BtnBorder
+    BtnHover    = $pal.BtnHover
+    Sidebar     = $pal.Sidebar
+    Line        = $pal.Line
+    NavHover    = With-Alpha $acc 26
+    NavSel      = Mix-Color $pal.Base $acc 0.13
+    RowFill     = $pal.RowFill
+    RowBorder   = $pal.RowBorder
+    CloseHover  = RGB 196 43 28
+    Panel       = $pal.Panel
+    Deep        = $pal.Deep
+    DeepBorder  = $pal.DeepBorder
+    Track       = $pal.Track
+    Base        = $pal.Base
+}
+[SxForm]::BaseColor = $pal.Base
+[SxForm]::GlowColor = $acc
+[SxForm]::EdgeColor = $pal.Edge
+[SxForm]::GlowOn    = [bool]$ThemePref.Glow
+
+# ---------------------------------------------------------------- ranks
+$Ranks = @(
+    @{ Name = 'Bronze';   Min = 0;   Color = (RGB 222 150 92) },
+    @{ Name = 'Silver';   Min = 400; Color = (RGB 205 212 224) },
+    @{ Name = 'Gold';     Min = 550; Color = (RGB 255 205 70) },
+    @{ Name = 'Platinum'; Min = 700; Color = (RGB 110 222 215) },
+    @{ Name = 'Emerald';  Min = 800; Color = (RGB 70 222 128) },
+    @{ Name = 'Diamond';  Min = 880; Color = (RGB 125 172 255) },
+    @{ Name = 'Champion'; Min = 950; Color = (RGB 255 96 112) }
+)
+function Get-RankIndex([int]$score) {
+    $ri = 0
+    for ($k = 0; $k -lt $Ranks.Count; $k++) { if ($score -ge $Ranks[$k].Min) { $ri = $k } }
+    return $ri
+}
+
 $Kinds = @{
     ok   = @{ Fill = (RGB 14 40 24);  Border = (RGB 40 140 80);  Fore = (RGB 90 225 140) }
     warn = @{ Fill = (RGB 48 28 10);  Border = (RGB 200 110 30); Fore = (RGB 255 160 70) }
@@ -753,7 +976,7 @@ $LogFile   = Join-Path $LogDir "syntax.log"
 $StateFile = Join-Path $LogDir "state.json"
 New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction SilentlyContinue | Out-Null
 
-$script:State = @{ LastBoost = $null; LastCleanup = $null; Tune = $null; Version = $null; AutoUpdate = $true }
+$script:State = @{ LastBoost = $null; LastCleanup = $null; Tune = $null; Version = $null; AutoUpdate = $true; Theme = $ThemePref; Resume = $null; Rank = $null }
 try {
     if (Test-Path -LiteralPath $StateFile) {
         $j = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
@@ -761,6 +984,8 @@ try {
         if ($j.LastCleanup) { $script:State.LastCleanup = [datetime]$j.LastCleanup }
         if ($j.Version) { $script:State.Version = [string]$j.Version }
         if ($null -ne $j.AutoUpdate) { $script:State.AutoUpdate = [bool]$j.AutoUpdate }
+        if ($null -ne $j.Rank) { $script:State.Rank = [int]$j.Rank }
+        if ($j.Resume -and $j.Resume.User) { $script:State.Resume = @{ User = [string]$j.Resume.User; At = [string]$j.Resume.At } }
         if ($j.Tune) { $tb = @{}; foreach ($pr in $j.Tune.PSObject.Properties) { $tb[$pr.Name] = $pr.Value }; $script:State.Tune = $tb }
     }
 } catch {}
@@ -790,6 +1015,7 @@ $script:OcTools       = @{}
 $script:Launchers     = @{}
 $script:Stab          = $null
 $script:UpdErr        = $null
+$script:PendingTheme  = $null
 $script:MemNow        = 0
 
 # ---------------------------------------------------------------- helpers
@@ -812,6 +1038,24 @@ function Format-Ago($dt) {
 
 function Pump { [System.Windows.Forms.Application]::DoEvents() }
 
+function Dump-Errors {
+    # event-handler errors never reach a visible console, so copy real ones into the log
+    $noise = 'No events were found|Cannot find path|does not exist at path|Property .* does not exist|Cannot find a process|No MSFT_|not find any|ObjectNotFound|NoMatchingEventsFound|cannot be found'
+    $items = @($Error)
+    [array]::Reverse($items)
+    $n = 0
+    foreach ($er in $items) {
+        $msg = "$er"
+        if (-not $msg -or $msg -match $noise) { continue }
+        $line = $null
+        try { $line = $er.InvocationInfo.ScriptLineNumber } catch {}
+        Add-Content -LiteralPath $LogFile -Value ("{0}  ERROR (line {1}): {2}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $line, $msg) -Encoding UTF8 -ErrorAction SilentlyContinue
+        $n++
+        if ($n -ge 40) { break }
+    }
+    $Error.Clear()
+}
+
 function Write-FileLog([string]$line) {
     Add-Content -LiteralPath $LogFile -Value ("{0}  {1}" -f (Get-Date -Format "yyyy-MM-dd HH:mm:ss"), $line) -Encoding UTF8 -ErrorAction SilentlyContinue
 }
@@ -824,6 +1068,9 @@ function Save-State {
             Tune        = $script:State.Tune
             Version     = $script:State.Version
             AutoUpdate  = $script:State.AutoUpdate
+            Theme       = $script:State.Theme
+            Resume      = $script:State.Resume
+            Rank        = $script:State.Rank
         }
         $o | ConvertTo-Json | Set-Content -LiteralPath $StateFile -Encoding UTF8
     } catch {}
@@ -1068,12 +1315,16 @@ function Invoke-Scan {
                           (Size "$env:SystemRoot\SoftwareDistribution\DeliveryOptimization\Cache")
             Update      = Size "$env:SystemRoot\SoftwareDistribution\Download"
             RestoreDays = $rpDays
+            SysCrashes  = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue).Count +
+                          @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = (Get-Date).AddDays(-30) } -ErrorAction SilentlyContinue).Count
+            DiskBad     = @(Get-PhysicalDisk -ErrorAction SilentlyContinue | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' }).Count
         }
     }
     $r = Wait-JobResponsive $job | Select-Object -Last 1
 
     $temp = [int64]0; $upd = [int64]0; $rpd = -1
-    if ($r) { $temp = [int64]$r.Temp; $upd = [int64]$r.Update; $rpd = [int]$r.RestoreDays }
+    $crashes = 0; $diskBad = 0
+    if ($r) { $temp = [int64]$r.Temp; $upd = [int64]$r.Update; $rpd = [int]$r.RestoreDays; $crashes = [int]$r.SysCrashes; $diskBad = [int]$r.DiskBad }
 
     $rb = [int64]0; $rbc = 0
     try {
@@ -1100,6 +1351,8 @@ function Invoke-Scan {
     if ($mem -ge 85)       { [void]$issues.Add(@{ Pts = 80;  Text = "Memory usage is high ($mem%)" }) }
     if ($sc -gt 8)         { [void]$issues.Add(@{ Pts = [int][math]::Min(120, ($sc - 8) * 12); Text = "Review $sc startup apps" }) }
     if ($rpd -lt 0 -or $rpd -gt 14) { [void]$issues.Add(@{ Pts = 80; Text = "Create a restore point" }) }
+    if ($crashes -gt 0)    { [void]$issues.Add(@{ Pts = [int][math]::Min(180, $crashes * 60); Text = "Check Stability - $crashes crash(es) in 30 days" }) }
+    if ($diskBad -gt 0)    { [void]$issues.Add(@{ Pts = 150; Text = "A drive reports a health problem" }) }
 
     $pen = 0; foreach ($i in $issues) { $pen += $i.Pts }
     $value = [int][math]::Max(0, 1000 - $pen)
@@ -1109,9 +1362,19 @@ function Invoke-Scan {
     $script:Scan = @{
         Temp = $temp; Update = $upd; Recycle = $rb; RecycleCount = $rbc; Junk = $junk
         RestoreDays = $rpd; Startup = $sc; MemPct = $mem; DiskFree = $d.FreeSpace; DiskSize = $d.Size
-        DiskPct = $dpct; UpDays = $up; Value = $value; Tier = $tier; Issues = $sorted
+        DiskPct = $dpct; UpDays = $up; Value = $value; Tier = $tier; Issues = $sorted; Crashes = $crashes
     }
     Update-Badges
+    $newRank = Get-RankIndex $value
+    if ($null -ne $script:State.Rank) {
+        $oldRank = [int]$script:State.Rank
+        if ($newRank -gt $oldRank) { Add-Activity 'DONE' "Ranked up: $($Ranks[$newRank].Name)!" "Score $value / 1000" }
+        elseif ($newRank -lt $oldRank) {
+            Add-Activity 'WARN' "Rank dropped to $($Ranks[$newRank].Name)" $(if ($sorted.Count) { 'Top fix: ' + $sorted[0].Text } else { "Score $value / 1000" })
+        }
+    }
+    $script:State.Rank = $newRank
+    Save-State
 }
 
 # ---------------------------------------------------------------- live data
@@ -1259,7 +1522,7 @@ function Add-TileBadge($tile, [string]$text, [string]$kind = 'info') {
 
 function New-Segmented {
     param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string[]]$Options, [int]$Selected, [scriptblock[]]$Actions, [string[]]$Names, [bool]$Direct = $false)
-    $bg = New-Box $Parent $X $Y $W $H (RGB 14 11 10) (RGB 46 37 32) 10
+    $bg = New-Box $Parent $X $Y $W $H $Clr.Deep $Clr.DeepBorder 10
     $n  = $Options.Count
     $sw = [int][math]::Floor(($W - 8) / $n)
     for ($i = 0; $i -lt $n; $i++) {
@@ -1299,7 +1562,7 @@ function Render-Activity {
         [void](New-Label $row $a.Detail 91 29 $Fnt.Mono $Clr.Muted ($w - 330))
         if ($a.Pill) {
             $pw = [Windows.Forms.TextRenderer]::MeasureText($a.Pill, $Fnt.Badge).Width + 16
-            [void](New-Box $row ($w - 86 - $pw) 15 $pw 22 (RGB 30 24 20) (RGB 64 50 42) 5 $a.Pill $Fnt.Badge $Clr.Text)
+            [void](New-Box $row ($w - 86 - $pw) 15 $pw 22 $Clr.BtnFill $Clr.BtnBorder 5 $a.Pill $Fnt.Badge $Clr.Text)
         }
         [void](New-Label $row $a.Time ($w - 74) 17 $Fnt.Mono $Clr.Muted 60 'MiddleRight')
     }
@@ -1738,6 +2001,35 @@ $ActMemTest = {
     Set-LastRun 'MemTest' 'opened'
 }
 
+function Invoke-SelfTest {
+    $tests = [ordered]@{
+        'System info'      = { [bool](Get-CimInstance Win32_OperatingSystem -ErrorAction Stop) }
+        'Power settings'   = { powercfg /getactivescheme | Out-Null; $LASTEXITCODE -eq 0 }
+        'CPU boost'        = { (Get-BoostMode) -ge 0 }
+        'Settings access'  = { $k = 'HKCU:\Software\SYNTAX'; Set-RegDword $k 'SelfTest' 1; $ok = ([int](Get-RegValue $k 'SelfTest' 0) -eq 1); Remove-Item $k -Recurse -Force -ErrorAction SilentlyContinue; $ok }
+        'Event logs'       = { [bool](Get-WinEvent -LogName System -MaxEvents 1 -ErrorAction Stop) }
+        'Drives'           = { @(Get-Volume -ErrorAction Stop | Where-Object { $_.DriveLetter }).Count -gt 0 }
+        'Restore points'   = { Get-ComputerRestorePoint -ErrorAction Stop | Out-Null; $true }
+        'Background tasks' = { $j = Start-Job -ScriptBlock { 21 * 2 }; ([int](Wait-JobResponsive $j | Select-Object -Last 1)) -eq 42 }
+        'Graphics drawing' = { $b = New-Object Drawing.Bitmap(64, 64); $gr = [Drawing.Graphics]::FromImage($b); [SxArt]::DrawRank($gr, 32, 32, 20, 6, $true, 32); $gr.Dispose(); $b.Dispose(); $true }
+        'License'          = { $script:Licensed }
+    }
+    if ($UpdateBaseUrl -match '^https://') {
+        $tests['Update server'] = { $vv = $null; [version]::TryParse((Get-WebText ($UpdateBaseUrl.TrimEnd('/') + '/version.txt')), [ref]$vv) }
+    }
+    $fails = @(); $n = 0
+    foreach ($name in $tests.Keys) {
+        Set-Status "Self-test · $name..."
+        $ok = $false
+        try { $ok = [bool](& $tests[$name]) } catch { $ok = $false }
+        if (-not $ok) { $fails += $name }
+        $n++
+    }
+    Dump-Errors
+    if ($fails.Count -eq 0) { Add-Activity 'DONE' "Self-test passed ($n/$n)" 'Every SYNTAX feature can run on this PC' }
+    else { Add-Activity 'WARN' ("Self-test: {0}/{1} passed" -f ($n - $fails.Count), $n) ("Problems: " + ($fails -join ', ')) }
+}
+
 function Check-Updates {
     if ($UpdateBaseUrl -notmatch '^https://') { Add-Activity 'INFO' 'Auto-update not set up' 'This copy has no update address yet'; return }
     $script:UpdErr = $null
@@ -1779,7 +2071,7 @@ function Add-ActivitySection($P, [int]$y, [int]$max) {
     $lnk.Cursor = [Windows.Forms.Cursors]::Hand
     $lnk.Add_MouseEnter({ param($s, $e) $s.ForeColor = $Clr.Orange })
     $lnk.Add_MouseLeave({ param($s, $e) $s.ForeColor = $Clr.Muted })
-    $lnk.Add_Click({ if (Test-Path $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } })
+    $lnk.Add_Click({ Dump-Errors; if (Test-Path $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } })
     $panel = New-Object Windows.Forms.Panel
     $panel.Location  = New-Object Drawing.Point(0, ($y + 34))
     $panel.Size      = New-Object Drawing.Size($P.Width, ($max * 60))
@@ -1791,10 +2083,57 @@ function Add-ActivitySection($P, [int]$y, [int]$max) {
 }
 
 function Build-Home($P) {
-    # hero
-    $hero = New-Box $P 0 0 420 572 (RGB 17 12 10) (RGB 44 34 28) 14
-    $hero.GradientTo = RGB 9 7 6
-    [void](New-Art $hero 'hero' 1 1 418 570)
+    $s  = $script:Scan
+    $ri = if ($s) { Get-RankIndex $s.Value } else { -1 }
+
+    # rank hero
+    $hero = New-Box $P 0 0 420 440 $Clr.Deep $Clr.CardBorder 14
+    $hero.GradientTo = $Clr.Base
+    $art = New-Art $hero 'hero' 1 1 418 438
+    $art.RankTier = $ri
+    [void](New-Label $art 'YOUR RANK' 22 18 $Fnt.MonoXs $Clr.Muted)
+    if ($ri -ge 0) {
+        $rk = $Ranks[$ri]
+        [void](New-Label $art $rk.Name 19 32 $Fnt.Score $rk.Color)
+        [void](New-Label $art "$($s.Value)" 258 18 $Fnt.Score $Clr.Text 140 'MiddleRight')
+        [void](New-Label $art '/ 1000' 258 62 $Fnt.Mono $Clr.Muted 140 'MiddleRight')
+        if ($ri -lt $Ranks.Count - 1) {
+            $nx = $Ranks[$ri + 1]
+            $pct = ($s.Value - $rk.Min) / [double]($nx.Min - $rk.Min)
+            $ptxt = "$($nx.Min - $s.Value) pts to $($nx.Name)"
+        } else { $pct = 1.0; $ptxt = 'Top rank reached' }
+        [void](New-Label $art $ptxt 22 384 $Fnt.Row $Clr.Text 260)
+        $tip = if ($s.Issues.Count) { 'Fix: ' + $s.Issues[0].Text } else { 'Nothing to fix' }
+        [void](New-Label $art $tip 22 352 $Fnt.Mono $Clr.Muted 374)
+        $barW = 374
+        $fw = [int][math]::Max(8, $barW * [math]::Min(1, [math]::Max(0, $pct)))
+        $fill = New-Box $art 22 410 $fw 8 $rk.Color $null 4
+        [void](New-Box $art 22 410 $barW 8 $Clr.Track $null 4)
+        $fill.BringToFront()
+    } else {
+        [void](New-Label $art 'Scanning...' 19 32 $Fnt.Score $Clr.Text)
+    }
+
+    # rank ladder
+    $lad = New-Box $P 0 452 420 120 $Clr.CardTop $Clr.CardBorder 14
+    $lad.GradientTo = $Clr.CardBottom
+    $cellW = 58
+    $x0l = [int]((420 - $cellW * $Ranks.Count) / 2)
+    for ($i = 0; $i -lt $Ranks.Count; $i++) {
+        $got = ($ri -ge 0 -and $i -le $ri)
+        $cx0 = $x0l + $i * $cellW
+        # the current rank sits inside its own highlighted frame (siblings can't overlap a transparent frame)
+        if ($i -eq $ri) {
+            $cell = New-Box $lad $cx0 3 $cellW 112 (With-Alpha $Ranks[$i].Color 22) $Ranks[$i].Color 10
+            $ox = 0; $oy = -3
+        } else { $cell = $lad; $ox = $cx0; $oy = 0 }
+        $ra = New-Art $cell 'rank' $ox (8 + $oy) $cellW 64
+        $ra.Value = $i
+        $ra.Active = $got
+        $col = if ($i -eq $ri) { $Ranks[$i].Color } elseif ($got) { $Clr.Text } else { $Clr.Muted }
+        [void](New-Label $cell $Ranks[$i].Name.ToUpper() ($ox + 2) (76 + $oy) $Fnt.MonoXs $col ($cellW - 4) 'MiddleCenter')
+        [void](New-Label $cell "$($Ranks[$i].Min)+" ($ox + 2) (93 + $oy) $Fnt.MonoXs $Clr.Muted ($cellW - 4) 'MiddleCenter')
+    }
 
     $lc = New-Box $P 0 584 420 76 $Clr.CardTop $Clr.CardBorder 14
     $lc.GradientTo = $Clr.CardBottom
@@ -1841,8 +2180,7 @@ function Build-Home($P) {
     # score row
     $sr = New-Box $P $x0 $y $cw 64 $Clr.RowFill $Clr.RowBorder 10
     [void](New-Label $sr 'OPTIMIZATION SCORE' 16 10 $Fnt.MonoXs $Clr.Muted)
-    $tiers = @('Needs work', 'Tuned', 'Optimal')
-    $stxt = if ($script:Scan) { "{0}  ·  {1}" -f $script:Scan.Value, $tiers[$script:Scan.Tier] } else { 'Scanning...' }
+    $stxt = if ($script:Scan) { "{0}  ·  {1}" -f $script:Scan.Value, $Ranks[(Get-RankIndex $script:Scan.Value)].Name } else { 'Scanning...' }
     [void](New-Label $sr $stxt 14 27 $Fnt.Value $Clr.Orange 260)
     [void](New-Button -Parent $sr -X ($cw - 156) -Y 14 -W 140 -H 36 -Text 'Optimize  →' -Nav 'Optimize')
 
@@ -1862,14 +2200,12 @@ function Build-Optimize($P) {
     $t = New-Tile $P 0 0 $sw 320 'Optimization score' $true
     $val = if ($s) { "$($s.Value)" } else { '...' }
     [void](New-Label $t $val ($sw - 150) 4 $Fnt.Score $Clr.Orange 134 'MiddleRight')
-    [void](New-Art $t 'emblem' ([int]($sw / 2 - 75)) 44 150 130)
-    $tiers = @('Needs work', 'Tuned', 'Optimal'); $pw = 112
-    $px0 = [int](($sw - 3 * $pw - 16) / 2)
-    for ($i = 0; $i -lt 3; $i++) {
-        $on = ($null -ne $s) -and ($s.Tier -eq $i)
-        if ($on) { [void](New-Box $t ($px0 + $i * ($pw + 8)) 182 $pw 28 $Clr.OrangeSoft $Clr.OrangeLine 14 $tiers[$i] $Fnt.Btn $Clr.Orange) }
-        else     { [void](New-Box $t ($px0 + $i * ($pw + 8)) 182 $pw 28 $null (RGB 48 38 32) 14 $tiers[$i] $Fnt.Btn (RGB 96 86 80)) }
-    }
+    $ri = if ($s) { Get-RankIndex $s.Value } else { -1 }
+    $ra = New-Art $t 'rank' ([int]($sw / 2 - 85)) 38 170 142
+    $ra.Value  = [math]::Max(0, $ri)
+    $ra.Active = ($ri -ge 0)
+    $rname = if ($ri -ge 0) { $Ranks[$ri].Name.ToUpper() + ' RANK' } else { 'RANKING...' }
+    [void](New-Label $t $rname 0 186 $Fnt.Tile $(if ($ri -ge 0) { $Ranks[$ri].Color } else { $Clr.Muted }) $sw 'MiddleCenter')
     $fix = if ($s -and $s.Issues.Count) { 'Top fix: ' + $s.Issues[0].Text } elseif ($s) { 'Nothing to fix - looking great' } else { 'Scanning your PC...' }
     [void](New-Label $t $fix 18 220 $Fnt.Sub $Clr.Muted ($sw - 36) 'MiddleCenter')
     [void](New-Button -Parent $t -X 18 -Y 256 -W ($sw - 36) -H 48 -Text 'BOOST  →' -Style 'primary' -Name 'Boosting' -Action $ActQuick -Rescan $true -Font $Fnt.BtnBig)
@@ -2090,7 +2426,7 @@ function Build-DiskTools($P) {
         $col = if ($pct -ge 90) { RGB 235 70 80 } elseif ($pct -ge 75) { RGB 255 160 60 } else { $Clr.Orange }
         $fw = [int][math]::Max(10, ($tw - 32) * $pct / 100)
         $fill = New-Box $t 16 190 $fw 10 $col $null 5
-        [void](New-Box $t 16 190 ($tw - 32) 10 (RGB 40 31 26) $null 5)
+        [void](New-Box $t 16 190 ($tw - 32) 10 $Clr.Track $null 5)
         $fill.BringToFront()
         [void](New-Label $t ("{0} of {1} used · {2}%" -f (Format-Size $used), (Format-Size $v.Size), $pct) 14 208 $Fnt.Mono $Clr.Muted ($tw - 28))
         [void](New-Button -Parent $t -X 16 -Y 246 -W ($tw - 32) -H 40 -Text 'Optimize' -Name "Optimizing drive ${l}:" -Action ([scriptblock]::Create("Invoke-DriveOptimize '$l'")))
@@ -2184,11 +2520,13 @@ function Build-Help($P) {
     $licTxt = if ($script:Licensed) { if ($script:License.Expiry) { 'Valid until ' + $script:License.Expiry.ToString('d MMM yyyy') } else { 'Lifetime license' } } else { 'No license yet' }
     $defs = @(
         @{ Title = 'Activity log'; Glyph = (G 0xE81C); Btn = 'Open log'; NoGate = $true; Info = 'Everything SYNTAX has done'; Sub = 'Saved on this PC'
-           Direct = { if (Test-Path $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } } },
+           Direct = { Dump-Errors; if (Test-Path $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } } },
         @{ Title = 'Updates'; Glyph = (G 0xE895); Badge = "v$AppVersion"; Kind = 'info'; Btn = 'Check now'; NoGate = $true; Direct = { Check-Updates }
            Info = $(if ($UpdateBaseUrl -match '^https://') { 'Auto-update is set up' } else { 'Auto-update not set up' }); Sub = 'New versions install on launch' },
         @{ Title = 'License'; Glyph = (G 0xE8D7); Badge = $(if ($script:Licensed) { 'ACTIVE' } else { 'LOCKED' }); Kind = $(if ($script:Licensed) { 'ok' } else { 'warn' })
            Btn = 'Manage'; NoGate = $true; Direct = { Show-Activate }; Info = $licTxt; Sub = "Signed in as $($script:User)" },
+        @{ Title = 'Self-test'; Glyph = (G 0xE9D9); Badge = 'CHECK'; Kind = 'info'; Btn = 'Run test'; NoGate = $true; Info = 'Check every feature works'; Sub = 'Results appear in Activity'
+           Direct = { if (-not $script:Busy) { Set-Busy $true 'Running self-test'; try { Invoke-SelfTest } finally { Set-Busy $false } } } },
         @{ Title = 'Support'; Glyph = (G 0xE8BD); Btn = $(if ($hasDiscord) { 'Open Discord' } else { 'Not set up' }); NoGate = $true
            Direct = { if ($DiscordInvite -match '^https://') { Start-Process $DiscordInvite } }; Info = 'Questions? Ask on Discord'; Sub = 'Help from the SYNTAX team' }
     )
@@ -2225,7 +2563,68 @@ function Build-Settings($P) {
         @{ Title = 'Sign out'; Glyph = (G 0xE7E8); Info = "Signed in as $($script:User)"; Sub = 'Back to the login screen'; Btn = 'Sign out'; NoGate = $true; Direct = { Invoke-SignOut } }
     )
     Build-ActionTiles $P $defs 0 300
-    Add-ActivitySection $P 314 5
+    Build-ThemePanel $P 314
+}
+
+function Build-ThemePanel($P, [int]$y) {
+    if (-not $script:PendingTheme) { $script:PendingTheme = @{ Accent = $ThemePref.Accent; Bg = $ThemePref.Bg; Glow = [bool]$ThemePref.Glow } }
+    $pt = $script:PendingTheme
+    $box = New-Tile $P 0 $y $P.Width ($P.Height - $y) 'Theme'
+    $changed = ($pt.Accent -ne $ThemePref.Accent) -or ($pt.Bg -ne $ThemePref.Bg) -or ([bool]$pt.Glow -ne [bool]$ThemePref.Glow)
+    $msg = if ($changed) { 'Unsaved changes - click Apply theme (SYNTAX restarts for a second)' } else { 'Pick an accent colour and background, then apply' }
+    [void](New-Label $box $msg 17 38 $Fnt.Sub $(if ($changed) { Hex $pt.Accent } else { $Clr.Muted }))
+
+    [void](New-Label $box 'ACCENT' 18 72 $Fnt.MonoXs $Clr.Muted)
+    $i = 0
+    foreach ($name in $Accents.Keys) {
+        $hx = $Accents[$name]
+        $sel = ($hx -eq $pt.Accent)
+        $sw = New-Box $box (16 + $i * 48) 90 36 36 (Hex $hx) $(if ($sel) { $Clr.Text } else { $null }) 18 $(if ($sel) { G 0xE73E } else { '' }) $Fnt.Icon (RGB 20 14 10)
+        $sw.Hoverable = $true; $sw.HoverBorder = $Clr.Text
+        $sw.Cursor = [Windows.Forms.Cursors]::Hand
+        $sw.Tag = $hx
+        $sw.Add_Click({ param($snd, $ev) $script:PendingTheme.Accent = [string]$snd.Tag; Refresh-Page })
+        $i++
+    }
+    $accName = $Accents.Keys | Where-Object { $Accents[$_] -eq $pt.Accent } | Select-Object -First 1
+    [void](New-Label $box ([string]$accName) (22 + $i * 48) 98 $Fnt.Row $Clr.Text)
+
+    [void](New-Label $box 'BACKGROUND' 18 144 $Fnt.MonoXs $Clr.Muted)
+    $j = 0
+    foreach ($bn in @('Ember', 'Midnight', 'Graphite')) {
+        $pl = $Palettes[$bn]
+        $sel = ($pt.Bg -eq $bn)
+        $card = New-Box $box (16 + $j * 196) 162 184 66 $pl.CardTop $(if ($sel) { Hex $pt.Accent } else { $pl.CardBorder }) 10
+        $card.GradientTo = $pl.Base
+        $card.Hoverable = $true; $card.HoverBorder = Hex $pt.Accent
+        $card.Tag = $bn
+        [void](New-Label $card $bn 14 12 $Fnt.Row $pl.Text)
+        [void](New-Label $card $BgDesc[$bn] 15 36 $Fnt.Mono $pl.Muted 160)
+        foreach ($ctl in @($card) + @($card.Controls)) {
+            $ctl.Cursor = [Windows.Forms.Cursors]::Hand
+            $ctl.Add_Click({ param($snd, $ev) $t = if ($snd -is [SxBox]) { $snd.Tag } else { $snd.Parent.Tag }; $script:PendingTheme.Bg = [string]$t; Refresh-Page })
+        }
+        $j++
+    }
+
+    [void](New-Label $box 'GLOW EFFECTS' 630 144 $Fnt.MonoXs $Clr.Muted)
+    [void](New-Segmented -Parent $box -X 628 -Y 162 -W ($box.Width - 644) -H 40 -Options @('Off', 'On') -Selected $(if ($pt.Glow) { 1 } else { 0 }) -Direct $true `
+        -Actions @({ $script:PendingTheme.Glow = $false; Refresh-Page }, { $script:PendingTheme.Glow = $true; Refresh-Page }))
+
+    [void](New-Button -Parent $box -X 16 -Y ($box.Height - 62) -W 220 -H 44 -Text 'Apply theme  →' -Style 'primary' -Font $Fnt.BtnBig -NoGate $true -Direct { Apply-Theme })
+    [void](New-Button -Parent $box -X 248 -Y ($box.Height - 62) -W 180 -H 44 -Text 'Reset to default' -NoGate $true `
+        -Direct { $script:PendingTheme = @{ Accent = 'FF7A1A'; Bg = 'Ember'; Glow = $true }; Refresh-Page })
+}
+
+function Apply-Theme {
+    $pt = $script:PendingTheme
+    if (-not $pt) { return }
+    $script:State.Theme  = @{ Accent = [string]$pt.Accent; Bg = [string]$pt.Bg; Glow = [bool]$pt.Glow }
+    $script:State.Resume = @{ User = $script:User; At = (Get-Date).ToString('o') }
+    Save-State
+    Write-FileLog "Theme changed: accent $($pt.Accent), background $($pt.Bg), glow $($pt.Glow)"
+    Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
+    $form.Close()
 }
 
 function Build-Cleanup($P) {
@@ -2283,7 +2682,7 @@ function Set-NavSelected([string]$page) {
         }
         $n.Invalidate()
     }
-    $actRow.Fill = if ($page -eq 'Activity') { $Clr.NavSel } else { RGB 24 18 15 }
+    $actRow.Fill = if ($page -eq 'Activity') { $Clr.NavSel } else { $Clr.Panel }
     $actRow.Invalidate()
 }
 
@@ -2408,8 +2807,8 @@ function Get-PwHash([string]$pw, [string]$saltB64) {
 }
 
 # ---------------------------------------------------------------- form widgets
-$FieldBg     = RGB 20 15 13
-$FieldBorder = RGB 58 46 40
+$FieldBg     = $Clr.Panel
+$FieldBorder = $Clr.BtnBorder
 $ErrColor    = RGB 255 110 120
 
 function New-Field {
@@ -2453,7 +2852,7 @@ function New-Link {
 
 function Update-Check($cb) {
     if ($cb.Tag.Checked) { $cb.Fill = $Clr.Orange; $cb.Border = $Clr.Orange; $cb.Text = (G 0xE73E) }
-    else { $cb.Fill = [Drawing.Color]::Transparent; $cb.Border = RGB 90 72 60; $cb.Text = '' }
+    else { $cb.Fill = [Drawing.Color]::Transparent; $cb.Border = $Clr.BtnBorder; $cb.Text = '' }
     $cb.Invalidate()
 }
 
@@ -2790,6 +3189,14 @@ $script:User     = $null
 $script:Licensed = $false
 $script:License  = $null
 $remembered = $script:Accounts.Remember
+$resume = $script:State.Resume
+if ($resume) {
+    $script:State.Resume = $null
+    Save-State
+    try {
+        if (((Get-Date) - [datetime]$resume.At).TotalSeconds -lt 90 -and $script:Accounts.Users[$resume.User.ToLowerInvariant()]) { $remembered = $resume.User }
+    } catch {}
+}
 if ($remembered -and $script:Accounts.Users[$remembered.ToLowerInvariant()] -and $script:Accounts.Users[$remembered.ToLowerInvariant()].Hash) {
     $script:User = [string]$script:Accounts.Users[$remembered.ToLowerInvariant()].Name
 } else {
@@ -2822,7 +3229,7 @@ $word = New-Label $sidebar 'SYNTAX' 66 14 $Fnt.Word $Clr.Text
 $verLbl = New-Label $sidebar "v$AppVersion" 160 22 $Fnt.MonoXs $Clr.Muted
 foreach ($ctl in @($sidebar, $logoArt, $word)) { $ctl.Add_MouseDown({ param($s, $e) if ($e.Button -eq 'Left' -and $e.Y -lt 56) { $form.Drag() } }) }
 
-$actRow = New-Box $sidebar 12 62 196 40 (RGB 24 18 15) $null 9 'Activity' $Fnt.Nav $Clr.Muted 'MiddleLeft'
+$actRow = New-Box $sidebar 12 62 196 40 $Clr.Panel $null 9 'Activity' $Fnt.Nav $Clr.Muted 'MiddleLeft'
 $actRow.Icon = G 0xEA8F; $actRow.IconFont = $Fnt.Icon; $actRow.PadLeft = 14
 $actRow.Hoverable = $true; $actRow.HoverFill = $Clr.NavHover
 $actRow.Cursor = [Windows.Forms.Cursors]::Hand
@@ -2835,7 +3242,7 @@ $actBadge.Visible = $false
 function New-NavItem([int]$y, [string]$icon, [string]$text, $target) {
     $n = New-Box $sidebar 12 $y 196 40 $null $null 9 $text $Fnt.Nav $Clr.Muted 'MiddleLeft'
     $n.Icon = $icon; $n.IconFont = $Fnt.Icon; $n.PadLeft = 14
-    $n.Hoverable = $true; $n.HoverFill = $Clr.NavHover
+    $n.Hoverable = $true; $n.HoverFill = $Clr.NavHover; $n.AccentColor = $Clr.Orange
     $n.Cursor = [Windows.Forms.Cursors]::Hand
     $n.Tag = $target
     $n.Add_Click({ param($s, $e) if ($s.Tag -is [scriptblock]) { & $s.Tag } else { Show-Page $s.Tag } })
@@ -2853,7 +3260,7 @@ function New-NavItem([int]$y, [string]$icon, [string]$text, $target) {
 [void](New-NavItem ($WinH - 224) (G 0xE777) 'Restore'  'Restore')
 [void](New-NavItem ($WinH - 180) (G 0xE897) 'Help'     'Help')
 [void](New-NavItem ($WinH - 136) (G 0xE713) 'Settings' 'Settings')
-$acct = New-Box $sidebar 12 ($WinH - 76) 196 52 (RGB 22 17 14) (RGB 46 36 30) 10
+$acct = New-Box $sidebar 12 ($WinH - 76) 196 52 $Clr.Panel $Clr.RowBorder 10
 $acct.Hoverable = $true; $acct.HoverBorder = $Clr.OrangeLine
 $acctIcon = New-Box $acct 10 10 32 32 $Clr.IconFill $Clr.IconBorder 8 (G 0xE77B) $Fnt.Icon $Clr.Orange
 $acctName = New-Label $acct '' 50 8 $Fnt.Nav $Clr.Text 116
@@ -2927,6 +3334,6 @@ $form.Add_Shown({
     if (-not $script:Licensed) { Show-Activate }
     $fanTimer.Start()
 })
-$form.Add_FormClosed({ $liveTimer.Stop(); $fanTimer.Stop() })
+$form.Add_FormClosed({ $liveTimer.Stop(); $fanTimer.Stop(); Dump-Errors })
 
 [void]$form.ShowDialog()
