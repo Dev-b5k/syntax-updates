@@ -1,4 +1,4 @@
-﻿# SYNTAX - PC Optimization Tool  v4.2
+﻿# SYNTAX - PC Optimization Tool  v4.3
 # ------------------------------------
 # A safe, transparent Windows optimizer. Every action is logged to
 # %LOCALAPPDATA%\SYNTAX\syntax.log. Auto Tune backs up every setting it
@@ -31,7 +31,7 @@ $LicensePublicKey = 'RUNTMSAAAACCQqoP3/Q2laSuGgi2xURJlO7Ra/NA0V+pQIIkrG0BvvJ3abv
 # Optional: your Discord invite (e.g. https://discord.gg/abc123). Leave '' to hide the Discord button.
 $DiscordInvite = ''
 # Version of this copy. Auto-update installs anything newer that you publish with KeyGen.
-$AppVersion = '4.3'
+$AppVersion = '4.4'
 # Auto-update: the web folder holding version.txt, SYNTAX.ps1 and SYNTAX.ps1.sig, e.g.
 # https://raw.githubusercontent.com/yourname/syntax-updates/main/   ('' = auto-update off)
 $UpdateBaseUrl = 'https://raw.githubusercontent.com/Dev-b5k/syntax-updates/main/'
@@ -584,6 +584,25 @@ public class SxSpark : Control
     }
 }
 
+public static class SxNative
+{
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SystemParametersInfo(uint action, uint param, int[] vparam, uint winIni);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, UIntPtr w, string l, uint flags, uint timeout, out UIntPtr result);
+    [DllImport("shell32.dll")] static extern void SHChangeNotify(int e, uint f, IntPtr a, IntPtr b);
+
+    public static bool SetMouseAccel(bool on)
+    {
+        int[] v = on ? new int[] { 6, 10, 1 } : new int[] { 0, 0, 0 };
+        return SystemParametersInfo(0x0004, 0, v, 3);
+    }
+    public static void Broadcast(string area)
+    {
+        UIntPtr r;
+        SendMessageTimeout((IntPtr)0xffff, 0x001A, UIntPtr.Zero, area, 0x0002, 1000, out r);
+    }
+    public static void RefreshShell() { SHChangeNotify(0x08000000, 0x1000, IntPtr.Zero, IntPtr.Zero); }
+}
+
 public class SxForm : Form
 {
     [DllImport("user32.dll")] static extern bool ReleaseCapture();
@@ -734,13 +753,14 @@ $LogFile   = Join-Path $LogDir "syntax.log"
 $StateFile = Join-Path $LogDir "state.json"
 New-Item -ItemType Directory -Path $LogDir -Force -ErrorAction SilentlyContinue | Out-Null
 
-$script:State = @{ LastBoost = $null; LastCleanup = $null; Tune = $null; Version = $null }
+$script:State = @{ LastBoost = $null; LastCleanup = $null; Tune = $null; Version = $null; AutoUpdate = $true }
 try {
     if (Test-Path -LiteralPath $StateFile) {
         $j = Get-Content -LiteralPath $StateFile -Raw | ConvertFrom-Json
         if ($j.LastBoost)   { $script:State.LastBoost   = [datetime]$j.LastBoost }
         if ($j.LastCleanup) { $script:State.LastCleanup = [datetime]$j.LastCleanup }
         if ($j.Version) { $script:State.Version = [string]$j.Version }
+        if ($null -ne $j.AutoUpdate) { $script:State.AutoUpdate = [bool]$j.AutoUpdate }
         if ($j.Tune) { $tb = @{}; foreach ($pr in $j.Tune.PSObject.Properties) { $tb[$pr.Name] = $pr.Value }; $script:State.Tune = $tb }
     }
 } catch {}
@@ -767,6 +787,9 @@ $script:RamHist       = New-Object 'System.Collections.Generic.List[float]'
 $script:CpuNow        = 0
 $script:Pc            = @{}
 $script:OcTools       = @{}
+$script:Launchers     = @{}
+$script:Stab          = $null
+$script:UpdErr        = $null
 $script:MemNow        = 0
 
 # ---------------------------------------------------------------- helpers
@@ -800,6 +823,7 @@ function Save-State {
             LastCleanup = $(if ($script:State.LastCleanup) { $script:State.LastCleanup.ToString('o') } else { $null })
             Tune        = $script:State.Tune
             Version     = $script:State.Version
+            AutoUpdate  = $script:State.AutoUpdate
         }
         $o | ConvertTo-Json | Set-Content -LiteralPath $StateFile -Encoding UTF8
     } catch {}
@@ -909,6 +933,29 @@ function Get-PcProfile {
     $pc.RamGB = $script:RamSize
     $pc.Ssd   = ($script:SysMedia -eq 'SSD')
     return $pc
+}
+
+function Find-Launchers {
+    $found = @{}
+    $roots = @("$env:ProgramData\Microsoft\Windows\Start Menu\Programs", "$env:APPDATA\Microsoft\Windows\Start Menu\Programs")
+    $pat   = '^(Steam|Epic Games Launcher|Battle\.net|EA|EA app|Riot Client|Ubisoft Connect|GOG GALAXY|GOG Galaxy|Rockstar Games Launcher|Xbox|Minecraft Launcher)$'
+    foreach ($r in $roots) {
+        if (-not (Test-Path -LiteralPath $r)) { continue }
+        Get-ChildItem -LiteralPath $r -Recurse -Filter *.lnk -ErrorAction SilentlyContinue |
+            Where-Object { $_.BaseName -match $pat } |
+            ForEach-Object { if (-not $found.ContainsKey($_.BaseName)) { $found[$_.BaseName] = $_.FullName } }
+    }
+    return $found
+}
+
+function Show-ShortcutMenu($tools, [string]$what) {
+    $menu = New-Object Windows.Forms.ContextMenuStrip
+    foreach ($k in ($tools.Keys | Sort-Object)) {
+        $it = $menu.Items.Add($k)
+        $it.Tag = $tools[$k]
+        $it.Add_Click({ param($s, $e) Start-Process -FilePath $s.Tag; Add-Activity 'INFO' "Opened $($s.Text)" "Launched from the SYNTAX $what list" })
+    }
+    $menu.Show([Windows.Forms.Cursor]::Position)
 }
 
 function Find-OcTools {
@@ -1211,19 +1258,24 @@ function Add-TileBadge($tile, [string]$text, [string]$kind = 'info') {
 }
 
 function New-Segmented {
-    param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string[]]$Options, [int]$Selected, [scriptblock[]]$Actions, [string[]]$Names)
+    param($Parent, [int]$X, [int]$Y, [int]$W, [int]$H, [string[]]$Options, [int]$Selected, [scriptblock[]]$Actions, [string[]]$Names, [bool]$Direct = $false)
     $bg = New-Box $Parent $X $Y $W $H (RGB 14 11 10) (RGB 46 37 32) 10
     $n  = $Options.Count
     $sw = [int][math]::Floor(($W - 8) / $n)
     for ($i = 0; $i -lt $n; $i++) {
+        $nm = if ($Names) { $Names[$i] } else { '' }
         if ($i -eq $Selected) {
-            [void](New-Button -Parent $bg -X (4 + $i * $sw) -Y 4 -W $sw -H ($H - 8) -Text $Options[$i] -Style 'segOn' -Direct { })
+            [void](New-Button -Parent $bg -X (4 + $i * $sw) -Y 4 -W $sw -H ($H - 8) -Text $Options[$i] -Style 'segOn' -Direct { } -NoGate $Direct)
+        } elseif ($Direct) {
+            [void](New-Button -Parent $bg -X (4 + $i * $sw) -Y 4 -W $sw -H ($H - 8) -Text $Options[$i] -Style 'seg' -Direct $Actions[$i] -NoGate $true)
         } else {
-            [void](New-Button -Parent $bg -X (4 + $i * $sw) -Y 4 -W $sw -H ($H - 8) -Text $Options[$i] -Style 'seg' -Name $Names[$i] -Action $Actions[$i])
+            [void](New-Button -Parent $bg -X (4 + $i * $sw) -Y 4 -W $sw -H ($H - 8) -Text $Options[$i] -Style 'seg' -Name $nm -Action $Actions[$i])
         }
     }
     return $bg
 }
+
+function Refresh-Page { $null = $form.BeginInvoke([Windows.Forms.MethodInvoker]{ Show-Page $script:CurrentPage }) }
 
 # ---------------------------------------------------------------- activity + status
 function Render-Activity {
@@ -1543,6 +1595,159 @@ $ActRevertTune = {
     Add-Activity 'DONE' 'Auto Tune reverted' ("Power plan, CPU boost, Game Mode and GPU scheduling restored" + $extra)
 }
 
+# ---------------------------------------------------------------- toggles (Customize / Game Hub)
+$ThemeKey   = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize'
+$AdvKey     = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+$ClassicKey = 'HKCU:\Software\Classes\CLSID\{86ca1aa0-34aa-4e8b-a509-50c905bae2a2}'
+$DvrKey1    = 'HKCU:\System\GameConfigStore'
+$DvrKey2    = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\GameDVR'
+$MouseKey   = 'HKCU:\Control Panel\Mouse'
+$ToggleNames = @{ dark = 'Dark mode'; transp = 'Transparency'; taskleft = 'Taskbar on the left'; ext = 'File extensions'; hidden = 'Hidden files'
+                  classic = 'Classic right-click menu'; gamemode = 'Game Mode'; dvr = 'Background recording'; mouseacc = 'Mouse acceleration' }
+
+function Get-RegValue($path, $name, $default) {
+    try { return (Get-ItemProperty -Path $path -Name $name -ErrorAction Stop).$name } catch { return $default }
+}
+
+function Set-RegDword($path, $name, [int]$val) {
+    if (-not (Test-Path $path)) { New-Item -Path $path -Force | Out-Null }
+    New-ItemProperty -Path $path -Name $name -Value $val -PropertyType DWord -Force | Out-Null
+}
+
+function Get-Toggle([string]$id) {
+    switch ($id) {
+        'dark'     { return ([int](Get-RegValue $ThemeKey 'AppsUseLightTheme' 1) -eq 0) }
+        'transp'   { return ([int](Get-RegValue $ThemeKey 'EnableTransparency' 1) -eq 1) }
+        'taskleft' { return ([int](Get-RegValue $AdvKey 'TaskbarAl' 1) -eq 0) }
+        'ext'      { return ([int](Get-RegValue $AdvKey 'HideFileExt' 1) -eq 0) }
+        'hidden'   { return ([int](Get-RegValue $AdvKey 'Hidden' 2) -eq 1) }
+        'classic'  { return (Test-Path "$ClassicKey\InprocServer32") }
+        'gamemode' { return ((Get-GameMode) -ne 0) }
+        'dvr'      { return ([int](Get-RegValue $DvrKey1 'GameDVR_Enabled' 1) -eq 1) }
+        'mouseacc' { return ([string](Get-RegValue $MouseKey 'MouseSpeed' '1') -ne '0') }
+    }
+    return $false
+}
+
+function Set-Toggle([string]$id, [bool]$on) {
+    $v = [int]$on
+    switch ($id) {
+        'dark'     { Set-RegDword $ThemeKey 'AppsUseLightTheme' (1 - $v); Set-RegDword $ThemeKey 'SystemUsesLightTheme' (1 - $v); [SxNative]::Broadcast('ImmersiveColorSet') }
+        'transp'   { Set-RegDword $ThemeKey 'EnableTransparency' $v; [SxNative]::Broadcast('ImmersiveColorSet') }
+        'taskleft' { Set-RegDword $AdvKey 'TaskbarAl' (1 - $v); [SxNative]::Broadcast('TraySettings') }
+        'ext'      { Set-RegDword $AdvKey 'HideFileExt' (1 - $v); [SxNative]::RefreshShell() }
+        'hidden'   { Set-RegDword $AdvKey 'Hidden' $(if ($on) { 1 } else { 2 }); [SxNative]::RefreshShell() }
+        'classic'  {
+            if ($on) {
+                New-Item -Path "$ClassicKey\InprocServer32" -Force | Out-Null
+                Set-ItemProperty -Path "$ClassicKey\InprocServer32" -Name '(default)' -Value ''
+            } else { Remove-Item -Path $ClassicKey -Recurse -Force -ErrorAction SilentlyContinue }
+            Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
+        }
+        'gamemode' { Set-GameMode $v }
+        'dvr'      { Set-RegDword $DvrKey1 'GameDVR_Enabled' $v; Set-RegDword $DvrKey2 'AppCaptureEnabled' $v }
+        'mouseacc' { [void][SxNative]::SetMouseAccel($on) }
+    }
+    $onOff = if ($on) { 'On' } else { 'Off' }
+    $extra = 'Applied'
+    if ($id -eq 'classic')  { $extra = 'Explorer restarted to apply' }
+    if ($id -eq 'dvr')      { $extra = $(if ($on) { 'Xbox Game Bar can record in the background' } else { 'Frees up GPU and CPU while gaming' }) }
+    if ($id -eq 'mouseacc') { $extra = $(if ($on) { 'Windows pointer precision on' } else { '1:1 mouse movement for consistent aim' }) }
+    Add-Activity 'DONE' "$($ToggleNames[$id]): $onOff" $extra
+}
+
+function New-ToggleDef([string]$id, [string]$title, [int]$glyph, [string]$info, [bool]$avail = $true) {
+    $on = Get-Toggle $id
+    $d = @{ Title = $title; Glyph = (G $glyph); Info = $info; Sub = ("Currently: " + $(if ($on) { 'On' } else { 'Off' }))
+            Badge = $(if ($on) { 'ON' } else { 'OFF' }); Kind = $(if ($on) { 'ok' } else { 'info' }) }
+    if ($avail) {
+        $d.Seg = @{ Options = @('Off', 'On'); Selected = $(if ($on) { 1 } else { 0 })
+                    Actions = @([scriptblock]::Create("Set-Toggle '$id' `$false"), [scriptblock]::Create("Set-Toggle '$id' `$true"))
+                    Names = @("Turning off $title", "Turning on $title") }
+    } else {
+        $d.Badge = 'WIN 11'; $d.Kind = 'info'; $d.Sub = 'Windows 11 only'; $d.Btn = 'Not available'; $d.Direct = { }; $d.NoGate = $true
+    }
+    return $d
+}
+
+# ---------------------------------------------------------------- stability + disks
+function Get-StabilityInfo {
+    $r = @{ Index = $null; Bsod = 0; Unexpected = 0; AppCrashes = 0; TopApps = ''; DiskHealth = 'Unknown'; DiskDetail = ''; PendingRestart = $false }
+    try {
+        $m = Get-CimInstance Win32_ReliabilityStabilityMetrics -ErrorAction Stop | Sort-Object TimeGenerated -Descending | Select-Object -First 1
+        if ($m) { $r.Index = [math]::Round([double]$m.SystemStabilityIndex, 1) }
+    } catch {}
+    $since30 = (Get-Date).AddDays(-30); $since7 = (Get-Date).AddDays(-7)
+    $r.Bsod = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since30 } -ErrorAction SilentlyContinue).Count
+    $r.Unexpected = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since30 } -ErrorAction SilentlyContinue).Count
+    $apps = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since7 } -ErrorAction SilentlyContinue)
+    $r.AppCrashes = $apps.Count
+    $r.TopApps = ($apps | ForEach-Object { [string]$_.Properties[0].Value } | Group-Object | Sort-Object Count -Descending |
+                  Select-Object -First 4 | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ' · '
+    $disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue)
+    if ($disks.Count) {
+        $r.DiskHealth = if (@($disks | Where-Object { "$($_.HealthStatus)" -ne 'Healthy' }).Count) { 'Needs attention' } else { 'Healthy' }
+        $r.DiskDetail = ($disks | ForEach-Object {
+            $rc = $null
+            try { $rc = $_ | Get-StorageReliabilityCounter -ErrorAction Stop } catch {}
+            $t = if ($rc -and $rc.Temperature) { " $($rc.Temperature)C" } else { '' }
+            $w = if ($rc -and $null -ne $rc.Wear) { " $($rc.Wear)% worn" } else { '' }
+            "$($_.MediaType)$t$w"
+        }) -join ' · '
+    }
+    $r.PendingRestart = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
+                        (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
+    return $r
+}
+
+function Update-Stability {
+    if ($script:Busy) { return }
+    Set-Busy $true 'Checking stability'
+    $job = Start-Job -ScriptBlock ([scriptblock]::Create(${function:Get-StabilityInfo}.ToString()))
+    $r = Wait-JobResponsive $job | Select-Object -Last 1
+    $script:Stab = if ($r) { $r } else { @{ Index = $null; Bsod = 0; Unexpected = 0; AppCrashes = 0; TopApps = ''; DiskHealth = 'Unknown'; DiskDetail = ''; PendingRestart = $false } }
+    Set-Busy $false
+    if ($script:CurrentPage -eq 'Stability') { Show-Page 'Stability' }
+}
+
+function Invoke-DriveOptimize([string]$l) {
+    Set-Status "Optimizing drive ${l}: (hard drives can take a while)..."
+    $job = Start-Job -ScriptBlock { param($x) try { Optimize-Volume -DriveLetter $x -ErrorAction Stop; 'OK' } catch { "ERR|$($_.Exception.Message)" } } -ArgumentList $l
+    $r = [string](Wait-JobResponsive $job | Select-Object -Last 1)
+    if ($r -eq 'OK') { Add-Activity 'DONE' "Drive ${l}: optimized" 'TRIM for SSDs · defrag for hard drives' }
+    else { Add-Activity 'WARN' "Drive ${l}: not optimized" ($r -replace '^ERR\|', '') }
+    Set-LastRun "Drive$l" 'optimized'
+}
+
+$ActChkdsk = {
+    Start-Process cmd.exe -ArgumentList "/k title SYNTAX - Check disk & chkdsk $env:SystemDrive /scan"
+    Add-Activity 'INFO' 'Disk check started' "chkdsk $env:SystemDrive /scan is running in its own window (safe while you use your PC)"
+    Set-LastRun 'Chkdsk' 'started'
+}
+
+$ActRestart = {
+    $r = [Windows.Forms.MessageBox]::Show("Restart your PC now?`n`nSave anything you're working on first. Windows restarts in 15 seconds.", "SYNTAX - Restart", "YesNo", "Question")
+    if ($r -ne 'Yes') { Add-Activity 'INFO' 'Restart cancelled' 'Nothing was changed'; return }
+    Add-Activity 'INFO' 'Restarting' 'Your PC will restart in 15 seconds'
+    shutdown.exe /r /t 15 /c "SYNTAX: restarting in 15 seconds" | Out-Null
+}
+
+$ActMemTest = {
+    Start-Process mdsched.exe
+    Add-Activity 'INFO' 'Windows Memory Diagnostic opened' 'Choose "Restart now" to test your RAM'
+    Set-LastRun 'MemTest' 'opened'
+}
+
+function Check-Updates {
+    if ($UpdateBaseUrl -notmatch '^https://') { Add-Activity 'INFO' 'Auto-update not set up' 'This copy has no update address yet'; return }
+    $script:UpdErr = $null
+    Set-Busy $true 'Checking for updates'
+    Invoke-AutoUpdate -Force $true
+    Set-Busy $false
+    if ($script:UpdErr) { Add-Activity 'WARN' 'Update check failed' $script:UpdErr }
+    else { Add-Activity 'INFO' "You're up to date" "v$AppVersion is the latest version" }
+}
+
 $ActQuick = {
     $r = [Windows.Forms.MessageBox]::Show(
         "Boost will:`n`n  - create a restore point`n  - clean temp files`n  - empty the Recycle Bin`n  - clear the Windows Update cache`n  - flush the DNS cache`n`nContinue?",
@@ -1563,7 +1768,9 @@ $ActQuick = {
 }
 
 # ---------------------------------------------------------------- pages
-$PageTitles = @{ Home = 'Home'; Optimize = 'Optimize'; AutoTune = 'Auto Tune'; Cleanup = 'Cleanup'; Tools = 'Tools'; Activity = 'Activity' }
+$PageTitles = @{ Home = 'Home'; Optimize = 'Optimize'; AutoTune = 'Auto Tune'; Cleanup = 'Cleanup'; Tools = 'Tools'; Activity = 'Activity'
+                Stability = 'Stability'; DiskTools = 'Disk Tools'; Customize = 'Customize'; GameHub = 'Game Hub'; Restore = 'Restore'; Help = 'Help'; Settings = 'Settings' }
+$NavParent = @{ AutoTune = 'Optimize'; Cleanup = 'DiskTools'; Tools = 'Stability' }
 
 function Add-ActivitySection($P, [int]$y, [int]$max) {
     [void](New-Box $P 2 ($y + 10) 8 8 $Clr.Orange $null 4)
@@ -1683,7 +1890,7 @@ function Build-Optimize($P) {
         $a.Value = 5 - $dirty
     } else { $a.Value = 3 }
     [void](New-Label $t 'Temp files, Recycle Bin, update cache' 16 228 $Fnt.Sub $Clr.Muted ($ow - 32) 'MiddleCenter')
-    [void](New-Button -Parent $t -X 16 -Y 264 -W ($ow - 32) -H 40 -Text 'Open' -Nav 'Cleanup')
+    [void](New-Button -Parent $t -X 16 -Y 264 -W ($ow - 32) -H 40 -Text 'Open' -Nav 'DiskTools')
 
     # row 2
     $y2 = 334; $h2 = $P.Height - $y2
@@ -1780,23 +1987,245 @@ function Build-AutoTune($P) {
     }
 }
 
-function Build-ActionTiles($P, $defs) {
+function Build-ActionTiles($P, $defs, [int]$Y = 0, [int]$H = 300) {
     $g = 14; $n = $defs.Count
     $tw = [int][math]::Floor(($P.Width - ($n - 1) * $g) / $n)
     for ($i = 0; $i -lt $n; $i++) {
         $d = $defs[$i]
-        $t = New-Tile $P ($i * ($tw + $g)) 0 $tw 300 $d.Title ([bool]$d.Hot)
+        $t = New-Tile $P ($i * ($tw + $g)) $Y $tw $H $d.Title ([bool]$d.Hot)
         if ($d.Badge) { [void](Add-TileBadge $t $d.Badge $d.Kind) }
         [void](New-Art $t 'glyph' 0 40 $tw 150 $d.Glyph)
-        [void](New-Label $t $d.Info 12 192 $Fnt.Row $Clr.Text ($tw - 24) 'MiddleCenter')
-        [void](New-Label $t (Get-LastRun $d.Key) 12 216 $Fnt.Mono $Clr.Muted ($tw - 24) 'MiddleCenter')
+        [void](New-Label $t ([string]$d.Info) 12 192 $Fnt.Row $Clr.Text ($tw - 24) 'MiddleCenter')
+        $sub = if ($d.ContainsKey('Sub')) { [string]$d.Sub } else { Get-LastRun $d.Key }
+        [void](New-Label $t $sub 12 216 $Fnt.Mono $Clr.Muted ($tw - 24) 'MiddleCenter')
+        $by = $H - 54
         $style = if ($d.Hot) { 'primary' } else { 'dark' }
-        if ($d.Direct) {
-            [void](New-Button -Parent $t -X 16 -Y 246 -W ($tw - 32) -H 40 -Text $d.Btn -Style $style -Direct $d.Direct)
+        if ($d.Seg) {
+            [void](New-Segmented -Parent $t -X 16 -Y $by -W ($tw - 32) -H 40 -Options $d.Seg.Options -Selected $d.Seg.Selected `
+                -Actions $d.Seg.Actions -Names $d.Seg.Names -Direct ([bool]$d.Seg.Direct))
+        } elseif ($d.Nav) {
+            [void](New-Button -Parent $t -X 16 -Y $by -W ($tw - 32) -H 40 -Text $d.Btn -Style $style -Nav $d.Nav)
+        } elseif ($d.Direct) {
+            [void](New-Button -Parent $t -X 16 -Y $by -W ($tw - 32) -H 40 -Text $d.Btn -Style $style -Direct $d.Direct -NoGate ([bool]$d.NoGate))
         } else {
-            [void](New-Button -Parent $t -X 16 -Y 246 -W ($tw - 32) -H 40 -Text $d.Btn -Style $style -Name $d.Name -Action $d.Action -Rescan ([bool]$d.Rescan))
+            [void](New-Button -Parent $t -X 16 -Y $by -W ($tw - 32) -H 40 -Text $d.Btn -Style $style -Name $d.Name -Action $d.Action -Rescan ([bool]$d.Rescan))
         }
     }
+}
+
+function Add-SectionHeader($P, [int]$y, [string]$text) {
+    [void](New-Box $P 2 ($y + 10) 8 8 $Clr.Orange $null 4)
+    [void](New-Label $P $text 16 $y $Fnt.H2 $Clr.Text)
+}
+
+function Add-InfoRow($P, [int]$y, [string]$tag, [string]$kind, [string]$title, [string]$detail, [string]$right = '') {
+    $k = $Kinds[$kind]
+    $w = $P.Width
+    $row = New-Box $P 0 $y $w 50 $Clr.RowFill $Clr.RowBorder 10
+    [void](New-Box $row 12 14 62 22 $k.Fill $k.Border 5 $tag $Fnt.Badge $k.Fore)
+    [void](New-Label $row $title 88 6 $Fnt.Row $Clr.Text ($w - 260))
+    [void](New-Label $row $detail 89 27 $Fnt.Mono $Clr.Muted ($w - 110))
+    if ($right) { [void](New-Label $row $right ($w - 170) 15 $Fnt.Mono $Clr.Muted 156 'MiddleRight') }
+}
+
+function Build-Stability($P) {
+    $st = $script:Stab
+    if (-not $st) {
+        [void](New-Label $P 'Checking your PC''s stability...' 0 4 $Fnt.H2 $Clr.Muted)
+        if (-not $script:Busy) { $null = $form.BeginInvoke([Windows.Forms.MethodInvoker]{ Update-Stability }) }
+        return
+    }
+    $idx = $st.Index
+    $rb = if ($null -eq $idx) { @('N/A', 'info') } elseif ($idx -ge 8) { @('GOOD', 'ok') } elseif ($idx -ge 5) { @('FAIR', 'warn') } else { @('POOR', 'bad') }
+    $sys = [int]$st.Bsod + [int]$st.Unexpected
+    $cb = if ($sys -gt 0) { @("$sys SYSTEM", 'bad') } elseif ([int]$st.AppCrashes -gt 0) { @("$($st.AppCrashes) APP", 'warn') } else { @('NONE', 'ok') }
+    $db = if ($st.DiskHealth -eq 'Healthy') { @('HEALTHY', 'ok') } elseif ($st.DiskHealth -eq 'Unknown') { @('N/A', 'info') } else { @('CHECK', 'bad') }
+    $pb = if ($st.PendingRestart) { @('PENDING', 'warn') } else { @('OK', 'ok') }
+    $up = if ($script:Scan) { "Running for $($script:Scan.UpDays) days" } else { '' }
+    $row1 = @(
+        @{ Title = 'Reliability'; Glyph = (G 0xE9D9); Badge = $rb[0]; Kind = $rb[1]; Btn = 'Details'; Direct = { Start-Process perfmon.exe -ArgumentList '/rel' }; NoGate = $true
+           Info = $(if ($null -ne $idx) { "$idx / 10" } else { 'Not recorded yet' }); Sub = 'Windows reliability index' },
+        @{ Title = 'Crashes'; Glyph = (G 0xE7BA); Badge = $cb[0]; Kind = $cb[1]; Btn = 'Show apps'; NoGate = $true
+           Direct = { Add-Activity 'INFO' "$($script:Stab.AppCrashes) app crashes this week" $(if ($script:Stab.TopApps) { $script:Stab.TopApps } else { 'No app crashes' }) }
+           Info = "$sys system · $($st.AppCrashes) app"; Sub = 'System: 30 days · apps: 7 days' },
+        @{ Title = 'Disk health'; Glyph = (G 0xEDA2); Badge = $db[0]; Kind = $db[1]; Btn = 'Disk Tools'; Nav = 'DiskTools'; Info = $st.DiskHealth; Sub = $st.DiskDetail },
+        @{ Title = 'Restart'; Glyph = (G 0xE72C); Badge = $pb[0]; Kind = $pb[1]; Btn = 'Restart'; Name = 'Restarting'; Action = $ActRestart
+           Info = $(if ($st.PendingRestart) { 'Restart needed' } else { 'No restart needed' }); Sub = $up }
+    )
+    Build-ActionTiles $P $row1 0 300
+    $su = if ($script:Scan) { "$($script:Scan.Startup) apps at sign-in" } else { 'Startup programs' }
+    $row2 = @(
+        @{ Title = 'Repair'; Glyph = (G 0xE90F); Badge = 'SLOW'; Kind = 'info'; Key = 'Repair'; Btn = 'Repair'; Name = 'Starting repair'; Action = $ActRepair; Info = 'DISM + SFC scan' },
+        @{ Title = 'Memory test'; Glyph = (G 0xE8FD); Badge = 'RESTART'; Kind = 'info'; Key = 'MemTest'; Btn = 'Open'; Name = 'Opening memory test'; Action = $ActMemTest; Info = 'Check your RAM for errors' },
+        @{ Title = 'Startup'; Glyph = (G 0xE768); Key = 'Startup'; Btn = 'Manage'; Name = 'Reading startup apps'; Action = $ActStartup; Info = $su
+           Badge = $(if ($script:Scan -and $script:Scan.Startup -gt 8) { 'REVIEW' } else { 'OK' }); Kind = $(if ($script:Scan -and $script:Scan.Startup -gt 8) { 'warn' } else { 'ok' }) },
+        @{ Title = 'Re-check'; Glyph = (G 0xE72C); Btn = 'Check again'; NoGate = $true; Direct = { $script:Stab = $null; Show-Page 'Stability' }; Info = 'Refresh these results'; Sub = 'Reads Windows event logs' }
+    )
+    Build-ActionTiles $P $row2 314 300
+}
+
+function Build-DiskTools($P) {
+    $g = 14; $tw = [int][math]::Floor(($P.Width - 3 * $g) / 4)
+    $vols = @(Get-Volume -ErrorAction SilentlyContinue | Where-Object { $_.DriveType -eq 'Fixed' -and $_.DriveLetter -and $_.Size -gt 0 } | Sort-Object DriveLetter | Select-Object -First 4)
+    $media = @{}
+    try {
+        $pds = @(Get-PhysicalDisk -ErrorAction Stop)
+        foreach ($pt in @(Get-Partition -ErrorAction Stop | Where-Object { $_.DriveLetter })) {
+            $pd = $pds | Where-Object { $_.DeviceId -eq "$($pt.DiskNumber)" } | Select-Object -First 1
+            if ($pd) { $media["$($pt.DriveLetter)"] = "$($pd.MediaType)" }
+        }
+    } catch {}
+    if (-not $vols.Count) { [void](New-Label $P 'No fixed drives found.' 0 4 $Fnt.H2 $Clr.Muted) }
+    for ($i = 0; $i -lt $vols.Count; $i++) {
+        $v = $vols[$i]; $l = [string]$v.DriveLetter
+        $name = if ($v.FileSystemLabel) { $v.FileSystemLabel } else { 'Local Disk' }
+        $t = New-Tile $P ($i * ($tw + $g)) 0 $tw 300 "${l}:  $name" ($l -eq $env:SystemDrive.Substring(0, 1))
+        $mt = $media[$l]
+        [void](Add-TileBadge $t $(if ($mt -match 'SSD|HDD') { $mt } else { 'DRIVE' }) 'info')
+        $a = New-Art $t 'drive' 4 36 ($tw - 8) 110
+        $a.Active = $true
+        $used = $v.Size - $v.SizeRemaining
+        $pct  = [int][math]::Round($used / $v.Size * 100)
+        [void](New-Label $t ("{0} free" -f (Format-Size $v.SizeRemaining)) 14 152 $Fnt.Value $Clr.Text ($tw - 28))
+        $col = if ($pct -ge 90) { RGB 235 70 80 } elseif ($pct -ge 75) { RGB 255 160 60 } else { $Clr.Orange }
+        $fw = [int][math]::Max(10, ($tw - 32) * $pct / 100)
+        $fill = New-Box $t 16 190 $fw 10 $col $null 5
+        [void](New-Box $t 16 190 ($tw - 32) 10 (RGB 40 31 26) $null 5)
+        $fill.BringToFront()
+        [void](New-Label $t ("{0} of {1} used · {2}%" -f (Format-Size $used), (Format-Size $v.Size), $pct) 14 208 $Fnt.Mono $Clr.Muted ($tw - 28))
+        [void](New-Button -Parent $t -X 16 -Y 246 -W ($tw - 32) -H 40 -Text 'Optimize' -Name "Optimizing drive ${l}:" -Action ([scriptblock]::Create("Invoke-DriveOptimize '$l'")))
+    }
+    $s = $script:Scan; $na = 'Scanning...'
+    $row2 = @(
+        @{ Title = 'Temp files'; Glyph = (G 0xE8B7); Badge = 'SAFE'; Kind = 'ok'; Key = 'Temp'; Btn = 'Clean'; Hot = $true; Rescan = $true; Name = 'Cleaning temp files'; Action = $ActTemp
+           Info = $(if ($s) { "Found $(Format-Size $s.Temp)" } else { $na }) },
+        @{ Title = 'Recycle Bin'; Glyph = (G 0xE74D); Badge = 'CAREFUL'; Kind = 'warn'; Key = 'Recycle'; Btn = 'Empty'; Rescan = $true; Name = 'Emptying Recycle Bin'; Action = $ActRecycle
+           Info = $(if ($s) { "$($s.RecycleCount) items · $(Format-Size $s.Recycle)" } else { $na }) },
+        @{ Title = 'Update cache'; Glyph = (G 0xE895); Badge = 'SAFE'; Kind = 'ok'; Key = 'Update'; Btn = 'Clear'; Rescan = $true; Name = 'Clearing update cache'; Action = $ActUpdateCache
+           Info = $(if ($s) { "Found $(Format-Size $s.Update)" } else { $na }) },
+        @{ Title = 'Check disk'; Glyph = (G 0xE9D9); Badge = 'SAFE'; Kind = 'ok'; Key = 'Chkdsk'; Btn = 'Scan'; Name = 'Starting disk check'; Action = $ActChkdsk
+           Info = "Scan $env:SystemDrive for file errors" }
+    )
+    Build-ActionTiles $P $row2 314 300
+}
+
+function Build-Customize($P) {
+    $w11 = ($script:Pc.Build -ge 22000)
+    $row1 = @(
+        (New-ToggleDef 'dark'     'Dark mode'       0xE790 'Dark apps and Windows'),
+        (New-ToggleDef 'transp'   'Transparency'    0xE771 'See-through Start and taskbar'),
+        (New-ToggleDef 'taskleft' 'Taskbar left'    0xE7C4 'Start button on the left' $w11)
+    )
+    $row2 = @(
+        (New-ToggleDef 'ext'      'File extensions' 0xE8A5 'Show .exe, .png, .txt ...'),
+        (New-ToggleDef 'hidden'   'Hidden files'    0xE7B3 'Show hidden files and folders'),
+        (New-ToggleDef 'classic'  'Classic menu'    0xE700 'Full right-click menu (restarts Explorer)' $w11)
+    )
+    Build-ActionTiles $P $row1 0 300
+    Build-ActionTiles $P $row2 314 300
+}
+
+function Build-GameHub($P) {
+    $pc = $script:Pc
+    $hg = Get-Hags
+    $row1 = @(
+        (New-ToggleDef 'gamemode' 'Game Mode'  0xE7FC 'Prioritises the game in focus'),
+        (New-ToggleDef 'dvr'      'Recording'  0xE714 'Xbox Game Bar background capture'),
+        (New-ToggleDef 'mouseacc' 'Mouse accel' 0xE962 'Off = raw 1:1 aim'),
+        @{ Title = 'GPU scheduling'; Glyph = (G 0xE7F4); Badge = [string]$pc.GpuVendor; Kind = 'info'
+           Info = $(if ($pc.DedicatedGpu) { 'Lower input latency' } else { 'Best with a dedicated GPU' }); Sub = $(if ($hg -eq 2) { 'Currently: On · restart to apply changes' } else { 'Currently: Off · restart to apply changes' })
+           Seg = @{ Options = @('Off', 'On'); Selected = $(if ($hg -eq 2) { 1 } else { 0 }); Actions = @($ActHagsOff, $ActHagsOn); Names = @('Turning GPU scheduling off', 'Turning GPU scheduling on') } }
+    )
+    $ln = $script:Launchers; $oc = $script:OcTools
+    $pp = Get-PowerPlan
+    $row2 = @(
+        @{ Title = 'Launchers'; Glyph = (G 0xE7FC); Badge = $(if ($ln.Count) { "$($ln.Count) FOUND" } else { 'NONE' }); Kind = $(if ($ln.Count) { 'ok' } else { 'info' })
+           Info = $(if ($ln.Count) { ($ln.Keys | Sort-Object) -join ', ' } else { 'No game launchers found' }); Sub = 'Steam, Epic, Battle.net, EA, Riot ...'
+           Btn = 'Launch'; Direct = { if ($script:Launchers.Count) { Show-ShortcutMenu $script:Launchers 'Game Hub' } else { Add-Activity 'INFO' 'No game launchers found' 'Install Steam, Epic or another launcher and reopen SYNTAX' } } },
+        @{ Title = 'Network'; Glyph = (G 0xE774); Badge = 'SAFE'; Kind = 'ok'; Key = 'Dns'; Btn = 'Flush DNS'; Name = 'Flushing DNS'; Action = $ActDns; Info = 'Clear stale lookups' },
+        @{ Title = 'OC tools'; Glyph = (G 0xE9D9); Badge = $(if ($oc.Count) { "$($oc.Count) FOUND" } else { 'NONE' }); Kind = $(if ($oc.Count) { 'ok' } else { 'info' })
+           Info = $(if ($oc.Count) { ($oc.Keys | Sort-Object) -join ', ' } else { 'None installed' }); Key = 'Oc'; Btn = 'Open'; Direct = $OpenOcTools },
+        @{ Title = 'Power plan'; Glyph = (G 0xE7E8); Info = "Active: $($pp.Name)"; Sub = $(if ($pc.Laptop) { 'Laptop - High uses more battery' } else { 'High keeps the CPU ready' })
+           Seg = @{ Options = @('Balanced', 'High'); Selected = $(if ($pp.High) { 1 } elseif ($pp.Balanced) { 0 } else { -1 }); Actions = @($ActPowerBalanced, $ActPowerHigh); Names = @('Switching to Balanced', 'Switching to High Performance') } }
+    )
+    Build-ActionTiles $P $row1 0 300
+    Build-ActionTiles $P $row2 314 300
+}
+
+function Build-Restore($P) {
+    $rps = @()
+    try { $rps = @(Get-ComputerRestorePoint -ErrorAction Stop | Sort-Object SequenceNumber -Descending) } catch {}
+    $last = if ($rps.Count) { [Management.ManagementDateTimeConverter]::ToDateTime($rps[0].CreationTime) } else { $null }
+    $tuned = [bool]$script:State.Tune
+    $defs = @(
+        @{ Title = 'Restore point'; Glyph = (G 0xEA18); Badge = 'SAFE'; Kind = 'ok'; Key = 'Restore'; Btn = 'Create'; Hot = $true; Rescan = $true; Name = 'Creating restore point'; Action = $ActRestorePoint
+           Info = $(if ($last) { 'Last: ' + (Format-Ago $last) } else { 'None yet' }) },
+        @{ Title = 'System Restore'; Glyph = (G 0xE777); Badge = 'WINDOWS'; Kind = 'info'; Btn = 'Open'; Info = "$($rps.Count) restore points"; Sub = 'Roll your PC back to a point'
+           Direct = { Start-Process rstrui.exe; Add-Activity 'INFO' 'System Restore opened' 'Pick a restore point to roll your PC back' } },
+        @{ Title = 'Auto Tune'; Glyph = (G 0xE945); Badge = $(if ($tuned) { 'ACTIVE' } else { 'NOT RUN' }); Kind = $(if ($tuned) { 'ok' } else { 'info' }); Btn = 'Revert'
+           Name = 'Reverting Auto Tune'; Action = $ActRevertTune; Rescan = $true; Info = $(if ($tuned) { 'Tuned settings applied' } else { 'Nothing to revert' }); Sub = 'Undo every Auto Tune change' }
+    )
+    Build-ActionTiles $P $defs 0 300
+    Add-SectionHeader $P 314 'Your restore points'
+    if (-not $rps.Count) {
+        [void](New-Label $P 'No restore points yet - create one above before making big changes.' 2 352 $Fnt.Sub $Clr.Muted)
+        return
+    }
+    $y = 348
+    foreach ($rp in ($rps | Select-Object -First 5)) {
+        $dt = [Management.ManagementDateTimeConverter]::ToDateTime($rp.CreationTime)
+        Add-InfoRow $P $y 'SAVED' 'ok' ([string]$rp.Description) ($dt.ToString('ddd d MMM yyyy, HH:mm')) (Format-Ago $dt)
+        $y += 58
+    }
+}
+
+function Build-Help($P) {
+    $hasDiscord = ($DiscordInvite -match '^https://')
+    $licTxt = if ($script:Licensed) { if ($script:License.Expiry) { 'Valid until ' + $script:License.Expiry.ToString('d MMM yyyy') } else { 'Lifetime license' } } else { 'No license yet' }
+    $defs = @(
+        @{ Title = 'Activity log'; Glyph = (G 0xE81C); Btn = 'Open log'; NoGate = $true; Info = 'Everything SYNTAX has done'; Sub = 'Saved on this PC'
+           Direct = { if (Test-Path $LogFile) { Start-Process notepad.exe -ArgumentList "`"$LogFile`"" } } },
+        @{ Title = 'Updates'; Glyph = (G 0xE895); Badge = "v$AppVersion"; Kind = 'info'; Btn = 'Check now'; NoGate = $true; Direct = { Check-Updates }
+           Info = $(if ($UpdateBaseUrl -match '^https://') { 'Auto-update is set up' } else { 'Auto-update not set up' }); Sub = 'New versions install on launch' },
+        @{ Title = 'License'; Glyph = (G 0xE8D7); Badge = $(if ($script:Licensed) { 'ACTIVE' } else { 'LOCKED' }); Kind = $(if ($script:Licensed) { 'ok' } else { 'warn' })
+           Btn = 'Manage'; NoGate = $true; Direct = { Show-Activate }; Info = $licTxt; Sub = "Signed in as $($script:User)" },
+        @{ Title = 'Support'; Glyph = (G 0xE8BD); Btn = $(if ($hasDiscord) { 'Open Discord' } else { 'Not set up' }); NoGate = $true
+           Direct = { if ($DiscordInvite -match '^https://') { Start-Process $DiscordInvite } }; Info = 'Questions? Ask on Discord'; Sub = 'Help from the SYNTAX team' }
+    )
+    Build-ActionTiles $P $defs 0 300
+    Add-SectionHeader $P 314 'Good to know'
+    $faq = @(
+        @('Is SYNTAX safe?', 'It only uses built-in Windows tools and settings, logs every action, and Auto Tune backs up what it changes.'),
+        @('Does it overclock?', 'No. CPU boost and GPU scheduling are Windows settings. For real overclocking use OC tools in Game Hub.'),
+        @('How do I undo something?', 'Restore tab: revert Auto Tune, or roll back with a restore point. Toggles switch back with one click.'),
+        @('Why is my score low?', 'Optimize shows the top fix. Most points come from junk files, long uptime, startup apps and restore points.'),
+        @('Why restart?', 'GPU scheduling and some Windows updates only take effect after a restart.')
+    )
+    $y = 348
+    foreach ($f in $faq) { Add-InfoRow $P $y 'FAQ' 'warn' $f[0] $f[1]; $y += 58 }
+}
+
+function Build-Settings($P) {
+    $rem = [bool]$script:Accounts.Remember
+    $au  = ($script:State.AutoUpdate -ne $false)
+    $licTxt = if ($script:Licensed) { if ($script:License.Expiry) { 'Expires ' + $script:License.Expiry.ToString('d MMM yyyy') } else { 'Lifetime license' } } else { 'No license' }
+    $defs = @(
+        @{ Title = 'Account'; Glyph = (G 0xE77B); Badge = $(if ($script:Licensed) { 'ACTIVE' } else { 'LOCKED' }); Kind = $(if ($script:Licensed) { 'ok' } else { 'warn' })
+           Info = $script:User; Sub = $licTxt; Btn = 'License'; NoGate = $true; Direct = { Show-Activate } },
+        @{ Title = 'Stay signed in'; Glyph = (G 0xE72E); Badge = $(if ($rem) { 'ON' } else { 'OFF' }); Kind = $(if ($rem) { 'ok' } else { 'info' }); Info = 'Skip the login screen'; Sub = 'On this PC only'
+           Seg = @{ Options = @('Off', 'On'); Selected = $(if ($rem) { 1 } else { 0 }); Direct = $true
+                    Actions = @({ $script:Accounts.Remember = $null; Save-Accounts; Add-Activity 'DONE' 'Stay signed in: Off' 'You will see the login screen next time'; Refresh-Page },
+                                { $script:Accounts.Remember = $script:User; Save-Accounts; Add-Activity 'DONE' 'Stay signed in: On' 'SYNTAX opens straight to your dashboard'; Refresh-Page }) } },
+        @{ Title = 'Auto-update'; Glyph = (G 0xE895); Badge = $(if ($au) { 'ON' } else { 'OFF' }); Kind = $(if ($au) { 'ok' } else { 'info' }); Info = "Version $AppVersion"; Sub = 'Checks when SYNTAX opens'
+           Seg = @{ Options = @('Off', 'On'); Selected = $(if ($au) { 1 } else { 0 }); Direct = $true
+                    Actions = @({ $script:State.AutoUpdate = $false; Save-State; Add-Activity 'DONE' 'Auto-update: Off' 'Use Help > Check now to update manually'; Refresh-Page },
+                                { $script:State.AutoUpdate = $true; Save-State; Add-Activity 'DONE' 'Auto-update: On' 'New versions install when SYNTAX opens'; Refresh-Page }) } },
+        @{ Title = 'Data'; Glyph = (G 0xE8B7); Info = 'Logs, settings, accounts'; Sub = $LogDir; Btn = 'Open folder'; NoGate = $true
+           Direct = { Start-Process explorer.exe -ArgumentList "`"$LogDir`"" } },
+        @{ Title = 'Sign out'; Glyph = (G 0xE7E8); Info = "Signed in as $($script:User)"; Sub = 'Back to the login screen'; Btn = 'Sign out'; NoGate = $true; Direct = { Invoke-SignOut } }
+    )
+    Build-ActionTiles $P $defs 0 300
+    Add-ActivitySection $P 314 5
 }
 
 function Build-Cleanup($P) {
@@ -1844,7 +2273,8 @@ function Build-Activity($P) {
 
 function Set-NavSelected([string]$page) {
     foreach ($n in $script:NavItems) {
-        if ($n.Tag -is [string] -and $n.Tag -eq $page) {
+        $target = if ($NavParent.ContainsKey($page)) { $NavParent[$page] } else { $page }
+        if ($n.Tag -is [string] -and $n.Tag -eq $target) {
             $n.Fill = $Clr.NavSel; $n.Border = $Clr.OrangeLine; $n.Accent = $true
             $n.ForeColor = $Clr.Orange; $n.IconColor = $Clr.Orange
         } else {
@@ -1875,6 +2305,13 @@ function Show-Page([string]$page) {
         'Tools'    { Build-Tools $pagePanel }
         'Activity' { Build-Activity $pagePanel }
         'AutoTune' { Build-AutoTune $pagePanel }
+        'Stability' { Build-Stability $pagePanel }
+        'DiskTools' { Build-DiskTools $pagePanel }
+        'Customize' { Build-Customize $pagePanel }
+        'GameHub'   { Build-GameHub $pagePanel }
+        'Restore'   { Build-Restore $pagePanel }
+        'Help'      { Build-Help $pagePanel }
+        'Settings'  { Build-Settings $pagePanel }
     }
     $pagePanel.ResumeLayout()
     Set-NavSelected $page
@@ -2258,7 +2695,7 @@ function Invoke-SignOut {
     $script:Accounts.Remember = $null
     Save-Accounts
     Start-Process powershell.exe -ArgumentList "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$PSCommandPath`""
-    $script:Act.Dlg.Close()
+    if ($script:Act -and $script:Act.Dlg -and -not $script:Act.Dlg.IsDisposed) { $script:Act.Dlg.Close() }
     $form.Close()
 }
 
@@ -2289,7 +2726,8 @@ function Get-WebText([string]$url, [int]$timeout = 6) {
     return ([string]$c).Trim([char]0xFEFF, ' ', "`r", "`n", "`t")
 }
 
-function Invoke-AutoUpdate {
+function Invoke-AutoUpdate([bool]$Force = $false) {
+    if (-not $Force -and $script:State.AutoUpdate -eq $false) { return }
     if ($UpdateBaseUrl -notmatch '^https://') { return }
     if ($LicensePublicKey -notmatch '^[A-Za-z0-9+/=]{40,}$') { return }
     $base = $UpdateBaseUrl.TrimEnd('/') + '/'
@@ -2326,7 +2764,7 @@ function Invoke-AutoUpdate {
         $ec.HashAlgorithm = [Security.Cryptography.CngAlgorithm]::Sha256
         $ok = $ec.VerifyData((Get-NormalizedBytes $bytes), $sig)
         $ec.Dispose(); $ck.Dispose()
-        if (-not $ok) { Write-FileLog "Update v$remote rejected: signature did not match"; return }
+        if (-not $ok) { Write-FileLog "Update v$remote rejected: signature did not match"; $script:UpdErr = "v$remote was rejected - its signature did not match"; return }
 
         Copy-Item -LiteralPath $PSCommandPath -Destination ($PSCommandPath + '.bak') -Force
         [IO.File]::WriteAllBytes($PSCommandPath, $bytes)
@@ -2336,6 +2774,7 @@ function Invoke-AutoUpdate {
         exit
     } catch {
         Write-FileLog "Update check failed: $($_.Exception.Message)"
+        $script:UpdErr = $_.Exception.Message
     } finally {
         $ProgressPreference = $oldProgress
         if ($splash) { $splash.Close() }
@@ -2403,26 +2842,17 @@ function New-NavItem([int]$y, [string]$icon, [string]$text, $target) {
     [void]$script:NavItems.Add($n)
     return $n
 }
-[void](New-NavItem 128 (G 0xE80F) 'Home'     'Home')
-[void](New-NavItem 172 (G 0xE945) 'Optimize' 'Optimize')
-[void](New-NavItem 216 (G 0xE713) 'Auto Tune' 'AutoTune')
-[void](New-NavItem 260 (G 0xE74D) 'Cleanup'  'Cleanup')
-[void](New-NavItem 304 (G 0xE90F) 'Tools'    'Tools')
-[void](New-Line $sidebar 16 358 188 1)
+[void](New-NavItem 128 (G 0xE80F) 'Home'       'Home')
+[void](New-NavItem 172 (G 0xE945) 'Optimize'   'Optimize')
+[void](New-NavItem 216 (G 0xE9D9) 'Stability'  'Stability')
+[void](New-NavItem 260 (G 0xEDA2) 'Disk Tools' 'DiskTools')
+[void](New-NavItem 304 (G 0xE790) 'Customize'  'Customize')
+[void](New-NavItem 348 (G 0xE7FC) 'Game Hub'   'GameHub')
+[void](New-Line $sidebar 16 402 188 1)
 
-[void](New-NavItem ($WinH - 176) (G 0xE81C) 'Restore' { Invoke-Action 'Creating restore point' $ActRestorePoint $true })
-[void](New-NavItem ($WinH - 132) (G 0xE897) 'Help' {
-    [void][Windows.Forms.MessageBox]::Show(
-        "SYNTAX keeps Windows tidy using only built-in Windows tools.`n`n" +
-        "  Home - your specs and live CPU / memory graphs`n" +
-        "  Optimize - your score and one-click Boost`n" +
-        "  Auto Tune - picks the best safe settings for this PC (revertible)`n" +
-        "  Cleanup - temp files, Recycle Bin, update cache, DNS`n" +
-        "  Tools - restore point, repair, startup apps, drives, OC tools`n`n" +
-        "CPU boost and GPU scheduling use Windows' own settings. SYNTAX never changes`n" +
-        "clock speeds or voltages - for real overclocking use the OC tools tile.`n`n" +
-        "Everything is logged to:`n$LogFile", "SYNTAX - Help", "OK", "Information")
-})
+[void](New-NavItem ($WinH - 224) (G 0xE777) 'Restore'  'Restore')
+[void](New-NavItem ($WinH - 180) (G 0xE897) 'Help'     'Help')
+[void](New-NavItem ($WinH - 136) (G 0xE713) 'Settings' 'Settings')
 $acct = New-Box $sidebar 12 ($WinH - 76) 196 52 (RGB 22 17 14) (RGB 46 36 30) 10
 $acct.Hoverable = $true; $acct.HoverBorder = $Clr.OrangeLine
 $acctIcon = New-Box $acct 10 10 32 32 $Clr.IconFill $Clr.IconBorder 8 (G 0xE77B) $Fnt.Icon $Clr.Orange
@@ -2474,6 +2904,7 @@ $form.Add_Shown({
     $script:HW = Get-HardwareInfo
     $script:Pc = Get-PcProfile
     $script:OcTools = Find-OcTools
+    $script:Launchers = Find-Launchers
     Sample-Live
     while ($script:CpuHist.Count -lt 40) { $script:CpuHist.Insert(0, $script:CpuNow); $script:RamHist.Insert(0, $script:MemNow) }
     Update-AccountRow
