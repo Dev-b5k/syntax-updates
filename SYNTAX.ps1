@@ -1,4 +1,4 @@
-﻿# SYNTAX - PC Optimization Tool  v4.4
+﻿# SYNTAX - PC Optimization Tool  v4.5
 # ------------------------------------
 # A safe, transparent Windows optimizer. Every action is logged to
 # %LOCALAPPDATA%\SYNTAX\syntax.log. Auto Tune backs up every setting it
@@ -31,7 +31,7 @@ $LicensePublicKey = 'RUNTMSAAAACCQqoP3/Q2laSuGgi2xURJlO7Ra/NA0V+pQIIkrG0BvvJ3abv
 # Optional: your Discord invite (e.g. https://discord.gg/abc123). Leave '' to hide the Discord button.
 $DiscordInvite = ''
 # Version of this copy. Auto-update installs anything newer that you publish with KeyGen.
-$AppVersion = '4.5'
+$AppVersion = '4.6'
 # Auto-update: the web folder holding version.txt, SYNTAX.ps1 and SYNTAX.ps1.sig, e.g.
 # https://raw.githubusercontent.com/yourname/syntax-updates/main/   ('' = auto-update off)
 $UpdateBaseUrl = 'https://raw.githubusercontent.com/Dev-b5k/syntax-updates/main/'
@@ -1016,6 +1016,8 @@ $script:Launchers     = @{}
 $script:Stab          = $null
 $script:UpdErr        = $null
 $script:PendingTheme  = $null
+$script:Toast         = $null
+$script:CrashDlg      = $null
 $script:MemNow        = 0
 
 # ---------------------------------------------------------------- helpers
@@ -1580,6 +1582,7 @@ function Add-Activity([string]$Kind, [string]$Title, [string]$Detail, [string]$P
     Write-FileLog ("[{0}] {1} - {2} {3}" -f $Kind, $Title, $Detail, $Pill)
     Update-Badges
     Render-Activity
+    if (-not $script:ActPanel -or $script:ActPanel.IsDisposed) { Show-Toast $Kind $Title $Detail }
     Pump
 }
 
@@ -1941,10 +1944,19 @@ function Get-StabilityInfo {
         if ($m) { $r.Index = [math]::Round([double]$m.SystemStabilityIndex, 1) }
     } catch {}
     $since30 = (Get-Date).AddDays(-30); $since7 = (Get-Date).AddDays(-7)
-    $r.Bsod = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since30 } -ErrorAction SilentlyContinue).Count
-    $r.Unexpected = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since30 } -ErrorAction SilentlyContinue).Count
+    $bsodEv = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-WER-SystemErrorReporting'; Id = 1001; StartTime = $since30 } -ErrorAction SilentlyContinue)
+    $pwrEv  = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-Power'; Id = 41; StartTime = $since30 } -ErrorAction SilentlyContinue)
+    $r.Bsod = $bsodEv.Count
+    $r.Unexpected = $pwrEv.Count
+    $sys = @()
+    foreach ($e in $bsodEv) { $sys += New-Object psobject -Property @{ Type = 'BSOD'; When = $e.TimeCreated } }
+    foreach ($e in $pwrEv)  { $sys += New-Object psobject -Property @{ Type = 'POWER'; When = $e.TimeCreated } }
+    $r.SysList = @($sys | Sort-Object When -Descending | Select-Object -First 3)
     $apps = @(Get-WinEvent -FilterHashtable @{ LogName = 'Application'; ProviderName = 'Application Error'; Id = 1000; StartTime = $since7 } -ErrorAction SilentlyContinue)
     $r.AppCrashes = $apps.Count
+    $r.AppList = @($apps | Group-Object { [string]$_.Properties[0].Value } | Sort-Object Count -Descending | Select-Object -First 6 | ForEach-Object {
+        New-Object psobject -Property @{ Name = $_.Name; Count = $_.Count; Last = ($_.Group | Sort-Object TimeCreated -Descending | Select-Object -First 1).TimeCreated }
+    })
     $r.TopApps = ($apps | ForEach-Object { [string]$_.Properties[0].Value } | Group-Object | Sort-Object Count -Descending |
                   Select-Object -First 4 | ForEach-Object { "$($_.Name) x$($_.Count)" }) -join ' · '
     $disks = @(Get-PhysicalDisk -ErrorAction SilentlyContinue)
@@ -1961,6 +1973,71 @@ function Get-StabilityInfo {
     $r.PendingRestart = (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired') -or
                         (Test-Path 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending')
     return $r
+}
+
+function Show-CrashDialog {
+    $st = $script:Stab
+    if (-not $st) { return }
+    $rows = New-Object System.Collections.ArrayList
+    foreach ($e in @($st.SysList)) {
+        if (-not $e) { continue }
+        $w = [datetime]$e.When
+        $ttl = if ($e.Type -eq 'BSOD') { 'Blue screen (system crash)' } else { 'Unexpected shutdown or power loss' }
+        [void]$rows.Add(@{ Tag = [string]$e.Type; Kind = 'bad'; Title = $ttl; Detail = $w.ToString('ddd d MMM yyyy, HH:mm'); Right = (Format-Ago $w) })
+    }
+    foreach ($a in @($st.AppList)) {
+        if (-not $a) { continue }
+        $last = if ($a.Last) { Format-Ago ([datetime]$a.Last) } else { '' }
+        [void]$rows.Add(@{ Tag = 'APP'; Kind = 'warn'; Title = [string]$a.Name; Detail = "Crashed $($a.Count) time(s) in the last 7 days"; Right = $last })
+    }
+    $n = [math]::Min($rows.Count, 9)
+    $h = 150 + [math]::Max(1, $n) * 58 + 76
+    $dlg = New-Object SxForm
+    $dlg.Text = 'SYNTAX - Crash report'
+    $dlg.ClientSize = New-Object Drawing.Size(640, $h)
+    $dlg.StartPosition = 'CenterParent'
+    $dlg.ShowInTaskbar = $false
+    $dlg.ForeColor = $Clr.Text
+    $dlg.Font = $Fnt.Sub
+    if ($script:AppIcon) { $dlg.Icon = $script:AppIcon }
+    $script:CrashDlg = $dlg
+    New-TitleBar $dlg 'Crashes' $false
+    [void](New-Label $dlg 'Crash report' 22 50 $Fnt.H1 $Clr.Text)
+    [void](New-Label $dlg ("{0} blue screens and {1} unexpected shutdowns in 30 days  ·  {2} app crashes in 7 days" -f $st.Bsod, $st.Unexpected, $st.AppCrashes) 24 86 $Fnt.Sub $Clr.Muted 592)
+    [void](New-Label $dlg 'Unexpected shutdowns also count holding the power button, a hard reset or a power cut.' 24 108 $Fnt.Mono $Clr.Muted 592)
+    $panel = New-Object Windows.Forms.Panel
+    $panel.Location = New-Object Drawing.Point(24, 140)
+    $panel.Size = New-Object Drawing.Size(592, ([math]::Max(1, $n) * 58))
+    $panel.BackColor = [Drawing.Color]::Transparent
+    $dlg.Controls.Add($panel)
+    if ($n -eq 0) { [void](New-Label $panel 'No crashes found - nice!' 2 14 $Fnt.Row $Kinds.ok.Fore) }
+    for ($i = 0; $i -lt $n; $i++) {
+        $rw = $rows[$i]
+        Add-InfoRow $panel ($i * 58) $rw.Tag $rw.Kind $rw.Title $rw.Detail $rw.Right
+    }
+    [void](New-Button -Parent $dlg -X 24 -Y ($h - 62) -W 220 -H 42 -Text 'Open Reliability Monitor' -NoGate $true -Direct { Start-Process perfmon.exe -ArgumentList '/rel' })
+    [void](New-Button -Parent $dlg -X 496 -Y ($h - 62) -W 120 -H 42 -Text 'Close' -Style 'primary' -NoGate $true -Direct { $script:CrashDlg.Close() })
+    [void]$dlg.ShowDialog($form)
+    $dlg.Dispose()
+}
+
+function Show-Toast([string]$Kind, [string]$Title, [string]$Detail) {
+    if (-not $form -or -not $form.IsHandleCreated) { return }
+    if ($script:Toast -and -not $script:Toast.IsDisposed) { $script:Toast.Dispose() }
+    $k = $Kinds[$TagKind[$Kind]]
+    $tw = 420
+    $t = New-Box $form ($WinW - 16 - $tw) ($WinH - 16 - 64) $tw 64 $Clr.Panel $k.Border 12
+    [void](New-Box $t 14 21 62 22 $k.Fill $k.Border 5 $Kind $Fnt.Badge $k.Fore)
+    [void](New-Label $t $Title 88 11 $Fnt.Row $Clr.Text ($tw - 104))
+    [void](New-Label $t $Detail 89 33 $Fnt.Mono $Clr.Muted ($tw - 104))
+    $t.Cursor = [Windows.Forms.Cursors]::Hand
+    foreach ($ctl in @($t) + @($t.Controls)) {
+        $ctl.Add_Click({ if ($script:Toast -and -not $script:Toast.IsDisposed) { $script:Toast.Dispose() }; $script:Toast = $null })
+    }
+    $t.BringToFront()
+    $script:Toast = $t
+    $toastTimer.Stop()
+    $toastTimer.Start()
 }
 
 function Update-Stability {
@@ -2381,8 +2458,8 @@ function Build-Stability($P) {
     $row1 = @(
         @{ Title = 'Reliability'; Glyph = (G 0xE9D9); Badge = $rb[0]; Kind = $rb[1]; Btn = 'Details'; Direct = { Start-Process perfmon.exe -ArgumentList '/rel' }; NoGate = $true
            Info = $(if ($null -ne $idx) { "$idx / 10" } else { 'Not recorded yet' }); Sub = 'Windows reliability index' },
-        @{ Title = 'Crashes'; Glyph = (G 0xE7BA); Badge = $cb[0]; Kind = $cb[1]; Btn = 'Show apps'; NoGate = $true
-           Direct = { Add-Activity 'INFO' "$($script:Stab.AppCrashes) app crashes this week" $(if ($script:Stab.TopApps) { $script:Stab.TopApps } else { 'No app crashes' }) }
+        @{ Title = 'Crashes'; Glyph = (G 0xE7BA); Badge = $cb[0]; Kind = $cb[1]; Btn = 'View report'; NoGate = $true
+           Direct = { Show-CrashDialog }
            Info = "$sys system · $($st.AppCrashes) app"; Sub = 'System: 30 days · apps: 7 days' },
         @{ Title = 'Disk health'; Glyph = (G 0xEDA2); Badge = $db[0]; Kind = $db[1]; Btn = 'Disk Tools'; Nav = 'DiskTools'; Info = $st.DiskHealth; Sub = $st.DiskDetail },
         @{ Title = 'Restart'; Glyph = (G 0xE72C); Badge = $pb[0]; Kind = $pb[1]; Btn = 'Restart'; Name = 'Restarting'; Action = $ActRestart
@@ -3298,6 +3375,14 @@ $liveTimer = New-Object Windows.Forms.Timer
 $liveTimer.Interval = 1500
 $liveTimer.Add_Tick({ if (-not $script:Busy) { Sample-Live; Update-Live } })
 
+$toastTimer = New-Object Windows.Forms.Timer
+$toastTimer.Interval = 4500
+$toastTimer.Add_Tick({
+    $toastTimer.Stop()
+    if ($script:Toast -and -not $script:Toast.IsDisposed) { $script:Toast.Dispose() }
+    $script:Toast = $null
+})
+
 $fanTimer = New-Object Windows.Forms.Timer
 $fanTimer.Interval = 40
 $fanTimer.Add_Tick({
@@ -3334,6 +3419,6 @@ $form.Add_Shown({
     if (-not $script:Licensed) { Show-Activate }
     $fanTimer.Start()
 })
-$form.Add_FormClosed({ $liveTimer.Stop(); $fanTimer.Stop(); Dump-Errors })
+$form.Add_FormClosed({ $liveTimer.Stop(); $fanTimer.Stop(); $toastTimer.Stop(); Dump-Errors })
 
 [void]$form.ShowDialog()
