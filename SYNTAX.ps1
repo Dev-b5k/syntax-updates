@@ -31,7 +31,7 @@ $LicensePublicKey = 'RUNTMSAAAACCQqoP3/Q2laSuGgi2xURJlO7Ra/NA0V+pQIIkrG0BvvJ3abv
 # Optional: your Discord invite (e.g. https://discord.gg/abc123). Leave '' to hide the Discord button.
 $DiscordInvite = ''
 # Version of this copy. Auto-update installs anything newer that you publish with KeyGen.
-$AppVersion = '4.6'
+$AppVersion = '4.7'
 # Auto-update: the web folder holding version.txt, SYNTAX.ps1 and SYNTAX.ps1.sig, e.g.
 # https://raw.githubusercontent.com/yourname/syntax-updates/main/   ('' = auto-update off)
 $UpdateBaseUrl = 'https://raw.githubusercontent.com/Dev-b5k/syntax-updates/main/'
